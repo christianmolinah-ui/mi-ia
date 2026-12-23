@@ -1,5 +1,5 @@
 // Permite abrir la app sin internet. Solo guarda los archivos de la app, nunca los mensajes.
-const CACHE = 'mi-ia-v2';
+const CACHE = 'mi-ia-v3';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'core.js', 'buddy.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES))));
@@ -12,7 +12,7 @@ self.addEventListener('fetch', (e) => {
   e.respondWith((async () => {
     const cache = await caches.open(CACHE);
     try {
-      const res = await fetch(e.request);
+      const res = await fetch(e.request.url, { cache: 'no-cache' }); // Siempre la versión más reciente.
       if (res.ok) await cache.put(e.request, res.clone());
       return res;
     } catch {

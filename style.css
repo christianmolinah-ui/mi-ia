@@ -134,3 +134,6 @@ body[data-color=lila] { --bg: light-dark(#f2edfd, #1a1626); --accent: light-dark
 body[data-color=rosa] { --bg: light-dark(#fdedf4, #24141b); --accent: light-dark(#b02765, #f7a3c4); --on-accent: light-dark(#fff, #3a0d20); --mine: light-dark(#fad3e2, #5a2a3f); }
 body[data-color=cielo] { --bg: light-dark(#e9f3fd, #111c27); --accent: light-dark(#1f5f9e, #8ec5f5); --on-accent: light-dark(#fff, #0b2136); --mine: light-dark(#cfe4f8, #23435f); }
 body[data-color=sol] { --bg: light-dark(#fff3e4, #221a11); --accent: light-dark(#95500b, #ffbe80); --on-accent: light-dark(#fff, #341b02); --mine: light-dark(#fcdfbd, #553a1c); }
+
+details { color: var(--muted); font-size: .88rem; overflow-wrap: anywhere; }
+summary { cursor: pointer; padding: 10px 0; }

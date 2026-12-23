@@ -3,7 +3,8 @@ import {
   pickModels, readStream, seal, unmask, unseal,
 } from './core.js';
 import {
-  AGES, HELP_TEXT, LOOKS, NO_TEXT, ROLES, STARTERS, VIBES, buddyPrompt, drawBuddy, isUrgent, newBuddy, verdict,
+  AGES, CHECK_POLICY, HELP_TEXT, LOOKS, NO_TEXT, ROLES, STARTERS, VIBES, buddyPrompt, classifierVerdict, drawBuddy,
+  isUrgent, newBuddy, replyText, verdict,
 } from './buddy.js';
 
 const $ = (id) => document.getElementById(id);
@@ -461,16 +462,36 @@ async function kidPost(provider, path, body) {
     await new Promise((r) => setTimeout(r, 1500));
     res = await send();
   }
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(explainError(res.status)), { status: res.status });
   return res.json();
+}
+
+// Revisa pregunta y respuesta. Si ningún filtro contesta bien, lanza un error y no se muestra nada.
+async function review(provider, question, content) {
+  const models = provider === 'groq'
+    ? ['openai/gpt-oss-safeguard-20b', 'openai/gpt-oss-20b'] : ['mistral-moderation-2603', 'mistral-moderation-latest'];
+  let last;
+  for (const model of models) {
+    try {
+      if (provider !== 'groq') return verdict(await kidPost(provider, '/moderations', { model, input: [question, content] }), 2);
+      return classifierVerdict(replyText(await kidPost(provider, '/chat/completions', {
+        model, max_tokens: 700, temperature: 0,
+        messages: [{ role: 'system', content: CHECK_POLICY }, { role: 'user', content: JSON.stringify({ pregunta: question, respuesta: content }) }],
+      })));
+    } catch (e) {
+      if (abort.signal.aborted) throw e;
+      last = e;
+    }
+  }
+  throw new Error(`filtro: ${last.message}`);
 }
 
 async function kidAnswer(chat) {
   const child = kid();
   const box = $('messages');
-  const options = candidates('auto', data.providers, true);
+  const options = candidates('auto', data.providers, data.family);
   if (!options.length) {
-    box.append(el('p', 'error', 'Todavía no puedo responder. Pide a una persona adulta que conecte Mistral en Ajustes.'));
+    box.append(el('p', 'error', 'Todavía no puedo responder. Pide a una persona adulta que conecte y autorice una IA en Ajustes.'));
     return;
   }
   const clean = (t) => mask(t, findSensitive(t, privateWords(child)), chat.map);
@@ -489,13 +510,19 @@ async function kidAnswer(chat) {
   $('send').textContent = 'Parar';
   let reply = null;
   let stopped = false;
+  let busy = false;
+  const problems = [];
+  const skip = new Set();
   for (const { provider, model } of options) {
+    if (skip.has(provider)) continue;
     try {
-      const json = await kidPost(provider, '/chat/completions', { model, messages: history, safe_prompt: true, max_tokens: 900 });
-      const content = json.choices?.[0]?.message?.content;
-      if (typeof content !== 'string' || !content.trim()) continue;
+      const json = await kidPost(provider, '/chat/completions', {
+        model, messages: history, max_tokens: 1500, ...(provider === 'groq' && { reasoning_effort: 'low' }),
+      });
+      const content = replyText(json);
+      if (!content) throw new Error('no devolvió texto.');
       // Se revisan la pregunta y la respuesta antes de mostrar nada.
-      const check = verdict(await kidPost(provider, '/moderations', { model: 'mistral-moderation-latest', input: [question.content, content] }), 2);
+      const check = await review(provider, question.content, content);
       if (check === 'ok') reply = { role: 'assistant', content, by: 'Respuesta revisada' };
       else {
         question.local = true; // No vuelve a enviarse como contexto.
@@ -504,8 +531,11 @@ async function kidAnswer(chat) {
           : { role: 'assistant', content: NO_TEXT, local: true };
       }
       break;
-    } catch {
+    } catch (e) {
       if (abort.signal.aborted) { stopped = true; break; }
+      busy ||= e.status === 429;
+      if ([401, 402, 403].includes(e.status)) skip.add(provider); // Falla la cuenta, no el modelo.
+      problems.push(`${PROVIDERS[provider].name}, ${model}: ${e instanceof TypeError ? 'sin conexión.' : e.message}`);
     }
   }
   abort = null;
@@ -515,11 +545,16 @@ async function kidAnswer(chat) {
   await save();
   render();
   if (!reply) {
-    const p = el('p', 'error', stopped ? 'Listo, paré. ' : 'No pude responder ahora. Revisa el internet o espera un poquito. ');
+    const p = el('p', 'error', stopped ? 'Listo, paré. ' : busy ? 'Necesito descansar un minuto. ' : 'No pude responder ahora. ');
     const retry = el('button', 'link', 'Intentar otra vez');
-    retry.addEventListener('click', () => { if (!abort) { p.remove(); answer(chat); } });
+    retry.addEventListener('click', () => { if (!abort) { render(); answer(chat); } });
     p.append(retry);
     box.append(p);
+    if (problems.length) {
+      const more = el('details');
+      more.append(el('summary', '', 'Para la persona adulta'), ...problems.map((t) => el('p', '', t)));
+      box.append(more);
+    }
     box.scrollTop = box.scrollHeight;
   }
 }
@@ -601,9 +636,18 @@ function renderFamily() {
   error.setAttribute('role', 'alert');
   box.replaceChildren(el('h3', '', fam ? 'Modo familia: activado' : 'Modo familia'));
   if (!fam) {
-    box.append(el('p', '', 'Convierte la app en una compañía que cada niña personaliza. Usa solo Mistral, revisa cada respuesta y protege estos ajustes con un código.'));
-    if (!data.providers.mistral) { box.append(el('p', 'warn', 'Primero conecte Mistral, arriba.')); return; }
+    box.append(el('p', '', 'Convierte la app en una compañía que cada niña personaliza. Usa Groq (gratis) o Mistral (con saldo), revisa cada respuesta y protege estos ajustes con un código.'));
+    if (!data.providers.groq && !data.providers.mistral) { box.append(el('p', 'warn', 'Primero conecte Groq, arriba.')); return; }
   }
+
+  const groqWrap = el('label', 'check');
+  const groq = el('input');
+  groq.type = 'checkbox';
+  groq.checked = fam?.groq === true;
+  groqWrap.append(groq, el('span', '', 'Autorizo usar Groq con las niñas. La cuenta es mía, soy mayor de edad y acepto que su contrato me hace responsable de este uso.'));
+  if (fam) groq.addEventListener('change', () => { fam.groq = groq.checked; save(); });
+  if (data.providers.groq) box.append(groqWrap);
+  else if (!data.providers.mistral || fam) box.append(el('p', 'warn', 'Para usarlo gratis, conecte Groq, arriba.'));
 
   const [codeWrap, code] = field('Cree un código de adulto (6 o más caracteres, distinto de la contraseña)', { type: 'password' });
   const [nickWrap, nick] = field('Apodo de la niña (la IA no lo recibe)', { maxLength: 20 });
@@ -628,11 +672,12 @@ function renderFamily() {
     go.addEventListener('click', async () => {
       if (code.value.length < 6) { error.textContent = 'El código debe tener 6 caracteres o más.'; return; }
       if (!nick.value.trim()) { error.textContent = 'Escriba un apodo.'; return; }
+      if (!data.providers.mistral && !groq.checked) { error.textContent = 'Falta autorizar Groq.'; return; }
       if (!yes.checked) { error.textContent = 'Falta su autorización.'; return; }
       go.disabled = true;
       const first = profile();
       const codeSalt = newSalt();
-      data.family = { code: await hashCode(code.value, codeSalt), salt: codeSalt, ...readShared(), profiles: [first], active: first.id };
+      data.family = { code: await hashCode(code.value, codeSalt), salt: codeSalt, ...readShared(), groq: groq.checked, profiles: [first], active: first.id };
       done();
       $('settings').close();
       openBuddy();
@@ -735,6 +780,12 @@ function providerCard(id) {
     error.textContent = '';
     try {
       const models = await connect(id, secret);
+      if (id === 'mistral') { // Acepta la clave aunque la cuenta no tenga saldo: se comprueba con un mensaje mínimo.
+        const probe = await request(id, '/chat/completions', {
+          method: 'POST', body: JSON.stringify({ model: models[0], messages: [{ role: 'user', content: 'Hola' }], max_tokens: 1 }),
+        }, secret);
+        if (probe.status === 402) throw new Error('La clave es correcta, pero Mistral pide saldo para usarla. Conecte Groq, que es gratis.');
+      }
       data.providers[id] = { key: secret, models, auto: !p.lessPrivate };
       await save();
       render();
