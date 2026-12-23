@@ -138,6 +138,27 @@ body[data-color=sol] { --bg: light-dark(#fff3e4, #221a11); --accent: light-dark(
 details { color: var(--muted); font-size: .88rem; overflow-wrap: anywhere; }
 summary { cursor: pointer; padding: 10px 0; }
 .tools { display: flex; align-items: center; gap: 4px; }
-#tool-note { flex: 1; min-width: 0; font-size: .85rem; color: var(--muted); }
+#tool-note { font-size: .85rem; color: var(--muted); }
 #photo-canvas { display: block; max-width: 100%; max-height: 50dvh; margin: 0 auto; touch-action: none; border-radius: 8px; }
 .thumb { display: block; max-width: 180px; height: auto; border-radius: 12px; margin: 0 0 6px auto; }
+#tool-note { margin: 0; }
+#tool-note:empty { display: none; }
+#send { margin-left: auto; }
+#talk { width: 100vw; height: 100dvh; max-width: none; max-height: none; border: 0; border-radius: 0; text-align: center; }
+#talk[open] { display: grid; grid-template-rows: 1fr auto minmax(6em, 1fr) auto; justify-items: center; align-items: center; gap: 12px; padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
+#talk-face { height: auto; padding: 18px; border-radius: 50% !important; background: var(--surface); border: 6px solid var(--line); align-self: end; }
+#talk-face .buddy, #talk-face img { display: block; width: 150px; height: auto; border-radius: 32px; }
+#talk-status { margin: 0; font-size: 1.25rem; font-weight: 700; }
+#talk-text { margin: 0; align-self: start; max-width: 34ch; max-height: 30dvh; overflow-y: auto; color: var(--muted); }
+#talk-end { width: 100%; max-width: 360px; }
+#talk[data-mode=listen] #talk-face { border-color: var(--accent); }
+@media (prefers-reduced-motion: no-preference) {
+  #talk[data-mode=listen] #talk-face { animation: pulse 1.4s ease-in-out infinite; }
+  #talk[data-mode=speak] .buddy { animation: hop .4s ease-in-out infinite alternate; }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 16px color-mix(in srgb, var(--accent), transparent 75%); } }
+}
+.offscreen { position: absolute; width: 1px !important; height: 1px; min-height: 0 !important; padding: 0 !important; border: 0 !important; opacity: 0; pointer-events: none; }
+#who-list { display: grid; gap: 10px; }
+.who { display: flex; align-items: center; gap: 14px; min-height: 72px; font-weight: 600; text-align: left; }
+.who .buddy, .who img { width: 48px; height: auto; border-radius: 10px; flex: none; }
+.row.between { flex-wrap: wrap; }

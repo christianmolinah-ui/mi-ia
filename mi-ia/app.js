@@ -1,6 +1,6 @@
 import {
-  PROVIDERS, buildRequest, candidates, deriveKey, explainError, findSensitive, hashCode, isPaused, mask, newSalt,
-  pickModels, readStream, rotate, seal, toHistory, unmask, unseal,
+  PROVIDERS, b64, buildRequest, candidates, deriveKey, explainError, findSensitive, hashCode, isPaused, keyFromBytes, makeEar, mask, newSalt,
+  pickModels, readStream, rotate, seal, toHistory, toSpeech, unb64, unmask, unseal,
 } from './core.js';
 import {
   AGES, CHECK_POLICY, HELP_TEXT, LOOKS, NO_TEXT, PHOTO_POLICY, PHOTO_TEXT, ROLES, STARTERS, VIBES, buddyPrompt, classifierVerdict, drawBuddy,
@@ -9,6 +9,7 @@ import {
 
 const $ = (id) => document.getElementById(id);
 const STORE = 'mi-ia';
+const FACE = 'mi-ia-cara';
 const LOCK_AFTER = 5 * 60_000;
 const LOCK_AFTER_FAMILY = 30 * 60_000;
 const MIN_PASS = 8;
@@ -20,10 +21,12 @@ const AGENTS = {
   traductor: ['Traductor', 'Traduces entre español y otros idiomas conservando el tono. Si no te dicen el idioma, traduce al inglés.'],
   programador: ['Programador', 'Ayudas a programar con soluciones simples y seguras, y explicas cómo probarlas.'],
 };
+const VOICE_PROMPT = ' Están conversando en voz alta: responde en máximo tres frases cortas y naturales, sin listas, símbolos ni emojis.';
 const BASE_PROMPT = ' Responde en el idioma del usuario. Si no estás seguro de algo, dilo. '
   + 'Las etiquetas entre corchetes como [CORREO_1] son datos ocultos: cópialas tal cual y no pidas el dato real.';
 
 let key, salt, data, abort;
+let talk = null; // Conversación por voz en curso
 const photos = new WeakMap(); // mensaje -> foto
 
 // ---------- Guardado cifrado ----------
@@ -47,6 +50,7 @@ const freshData = () => ({ providers: {}, choice: 'auto', collect: false, chats:
 function wipe() {
   if (!confirm('Se borrarán las claves y todas las conversaciones de este teléfono. No se puede deshacer.')) return;
   localStorage.removeItem(STORE);
+  localStorage.removeItem(FACE);
   location.reload();
 }
 
@@ -70,9 +74,92 @@ function showLock() {
   $('pass').autocomplete = first ? 'new-password' : 'current-password';
   $('lock-go').textContent = first ? 'Crear y entrar' : 'Entrar';
   $('lock-wipe').hidden = first;
+  $('lock-face').hidden = first || !faceSaved()?.sealed;
   $('lock').hidden = false;
-  $('pass').focus();
+  if ($('lock-face').hidden) $('pass').focus();
 }
+
+// ---------- Face ID o huella ----------
+// El teléfono entrega una llave secreta solo tras reconocer a la persona. Con ella se cifra la contraseña.
+
+const faceSaved = () => JSON.parse(localStorage.getItem(FACE) ?? 'null');
+
+async function faceKey(id, salt) {
+  const found = await navigator.credentials.get({ publicKey: {
+    challenge: crypto.getRandomValues(new Uint8Array(32)), userVerification: 'required',
+    allowCredentials: [{ type: 'public-key', id }], extensions: { prf: { eval: { first: salt } } },
+  } });
+  return found.getClientExtensionResults().prf?.results?.first;
+}
+
+async function enableFace(pass) {
+  const faceSalt = crypto.getRandomValues(new Uint8Array(32));
+  const made = await navigator.credentials.create({ publicKey: {
+    challenge: crypto.getRandomValues(new Uint8Array(32)),
+    rp: { name: 'Mi IA' },
+    user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'Mi IA', displayName: 'Mi IA' },
+    pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+    authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' },
+    extensions: { prf: { eval: { first: faceSalt } } },
+  } });
+  const prf = made.getClientExtensionResults().prf;
+  const bytes = prf?.results?.first ?? (prf?.enabled ? await faceKey(made.rawId, faceSalt) : null);
+  if (!bytes) throw new Error('Este celular no permite usar Face ID o huella en esta app. En iPhone hace falta iOS 18 o posterior.');
+  const sealed = await seal(await keyFromBytes(bytes), '', { pass });
+  localStorage.setItem(FACE, JSON.stringify({ id: b64(made.rawId), salt: b64(faceSalt), sealed }));
+}
+
+$('lock-face').addEventListener('click', async () => {
+  $('lock-error').textContent = '';
+  try {
+    const saved = faceSaved();
+    const bytes = await faceKey(unb64(saved.id), unb64(saved.salt));
+    $('pass').value = (await unseal(await keyFromBytes(bytes), saved.sealed)).pass;
+    $('lock-form').requestSubmit();
+  } catch { $('lock-error').textContent = 'No se pudo reconocer. Escriba su contraseña.'; }
+});
+
+// Se ofrece una vez, justo después de escribir la contraseña.
+async function offerFace(pass) {
+  if (faceSaved()) return;
+  const able = await globalThis.PublicKeyCredential?.isUserVerifyingPlatformAuthenticatorAvailable?.().catch(() => false);
+  if (!able) return;
+  $('face-error').textContent = '';
+  $('face').showModal();
+  await new Promise((resolve) => {
+    $('face').addEventListener('close', resolve, { once: true });
+    $('face-yes').onclick = async () => {
+      try { await enableFace(pass); $('face').close(); } catch (e) {
+        $('face-error').textContent = e.name === 'NotAllowedError' ? 'No se completó. Puede intentarlo otra vez.' : e.message;
+      }
+    };
+  });
+  $('face-yes').onclick = null;
+  if (!faceSaved()) localStorage.setItem(FACE, '{}');
+}
+
+// ---------- ¿Quién eres? ----------
+
+async function chooseWho() {
+  if (!data.family) return;
+  await new Promise((resolve) => {
+    const option = (label, picture, pick) => {
+      const b = el('button', 'who');
+      b.append(picture, el('span', '', label));
+      b.addEventListener('click', async () => { if (await pick()) { $('who-is').close(); resolve(); } });
+      return b;
+    };
+    const me = el('img');
+    me.src = 'icon-192.png';
+    me.alt = '';
+    $('who-list').replaceChildren(
+      ...data.family.profiles.map((p) => option(p.nick, drawBuddy(p.buddy), () => { data.family.active = p.id; return true; })),
+      option(data.me ? `${data.me} (con código)` : 'Persona adulta (con código)', me, async () => (adultNow = await askAdult())));
+    $('who-is').showModal();
+  });
+  save();
+}
+$('who-is').addEventListener('cancel', (e) => e.preventDefault());
 
 let fails = 0;
 $('lock-form').addEventListener('submit', async (e) => {
@@ -99,6 +186,8 @@ $('lock-form').addEventListener('submit', async (e) => {
   $('pass').value = $('pass2').value = '';
   if (!stored) await save();
   $('lock').hidden = true;
+  await offerFace(pass);
+  await chooseWho();
   $('chat').hidden = false;
   render();
   if (!Object.keys(data.providers).length) openSettings();
@@ -217,7 +306,7 @@ function render() {
   if (child) $('open-buddy').replaceChildren(drawBuddy(child.buddy), el('span', '', child.buddy.name || 'Crea tu compañía'));
   $('input').placeholder = child ? 'Escríbeme aquí' : 'Escriba su pregunta';
 
-  $('mic').hidden = Boolean(child) && !(data.family.groq && data.family.voice);
+  $('mic').hidden = $('talk-open').hidden = Boolean(child) && !(data.family.groq && data.family.voice);
   $('photo').hidden = Boolean(child) && !data.family.photos;
 
   const box = $('messages');
@@ -227,7 +316,7 @@ function render() {
     box.append(kidWelcome(child));
   } else if (!chat?.messages.length) {
     const empty = el('div', 'empty');
-    empty.append(el('h1', '', '¿En qué le ayudo?'),
+    empty.append(el('h1', '', data.me ? `¿En qué le ayudo, ${data.me}?` : '¿En qué le ayudo?'),
       el('p', '', 'Si escribe correos, teléfonos, tarjetas o contraseñas, la app le avisará antes de enviarlos.'));
     box.append(empty);
   } else {
@@ -292,7 +381,7 @@ function request(provider, path, options = {}, secret = data.providers[provider]
 async function answer(chat) {
   if (chat.profile) return kidAnswer(chat);
   const box = $('messages');
-  const { history, photo } = toHistory(AGENTS[chat.agent][1] + BASE_PROMPT, chat.messages, photos);
+  const { history, photo } = toHistory(AGENTS[chat.agent][1] + BASE_PROMPT + (talk ? VOICE_PROMPT : ''), chat.messages, photos);
   const options = candidates(data.choice, data.providers, null, Boolean(photo));
   if (!options.length) {
     box.append(el('p', 'error', photo ? 'Ninguna IA conectada entiende fotos. Conecte Groq en Ajustes.' : 'Ninguna IA gratuita está lista. Conecte otra en Ajustes o elíjala en la lista de arriba.'));
@@ -380,7 +469,7 @@ function dispatch(text, findings) {
   resize();
   save();
   render();
-  answer(chat);
+  return answer(chat);
 }
 
 const TYPE_NAMES = {
@@ -498,7 +587,7 @@ $('photo-use').addEventListener('click', () => {
 
 // ---------- Voz ----------
 
-let recorder = null;
+let stopMic = null;
 
 function micState(label, icon, note, disabled = false) {
   $('mic').setAttribute('aria-label', label);
@@ -507,39 +596,161 @@ function micState(label, icon, note, disabled = false) {
   $('tool-note').textContent = note || (draftPhoto ? 'Foto lista' : '');
 }
 
-$('mic').addEventListener('click', async () => {
-  if (recorder) { recorder.stop(); return; }
-  if (!data.providers.groq || isPaused(data.providers.groq)) { micState('Hablar', '🎤', 'Para hablar hay que conectar Groq.'); return; }
+function voiceReady() {
+  if (!data.providers.groq || isPaused(data.providers.groq)) { micState('Hablar', '🎤', 'Para hablar hay que conectar Groq.'); return false; }
   if (!kid() && !data.voiceOk) {
-    if (!confirm('Su voz se enviará a Groq para convertirla en texto. No diga contraseñas ni datos bancarios. ¿Continuar?')) return;
+    if (!confirm('Su voz se enviará a Groq para convertirla en texto. No diga contraseñas ni datos bancarios. ¿Continuar?')) return false;
     data.voiceOk = true;
     save();
   }
-  let stream;
-  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { micState('Hablar', '🎤', 'Falta permitir el micrófono.'); return; }
+  return true;
+}
+
+// Graba hasta que se cumpla `signal`. Con `audio`, termina sola al detectar silencio.
+async function record(signal, audio) {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  const off = () => { for (const track of stream.getTracks()) track.stop(); };
+  if (signal.aborted) { off(); return { heard: false }; }
   const type = ['audio/webm', 'audio/mp4', 'audio/ogg'].find((t) => MediaRecorder.isTypeSupported(t));
-  recorder = new MediaRecorder(stream, type ? { mimeType: type } : {});
+  const recorder = new MediaRecorder(stream, type ? { mimeType: type } : {});
   const chunks = [];
-  const limit = setTimeout(() => recorder?.stop(), 60_000);
-  recorder.ondataavailable = (e) => chunks.push(e.data);
-  recorder.onstop = async () => {
-    clearTimeout(limit);
-    for (const track of stream.getTracks()) track.stop();
-    const kind = (recorder.mimeType || type || 'audio/webm').split(';')[0];
-    recorder = null;
-    lastUse = Date.now();
-    micState('Hablar', '⏳', 'Escribiendo lo que dijo…', true);
-    try {
-      const text = await transcribe(new Blob(chunks, { type: kind }), kind.split('/')[1]);
-      $('input').value = [$('input').value.trim(), text].filter(Boolean).join(' ');
-      resize();
-      micState('Hablar', '🎤', text ? '' : 'No escuché nada.');
-      $('input').focus();
-    } catch { micState('Hablar', '🎤', 'No pude entender el audio.'); }
-  };
-  recorder.start();
+  let heard = !audio;
+  let timer;
+  return new Promise((resolve) => {
+    const stop = () => { if (recorder.state !== 'inactive') recorder.stop(); };
+    recorder.ondataavailable = (e) => chunks.push(e.data);
+    recorder.onstop = () => {
+      clearInterval(timer);
+      off();
+      const kind = (recorder.mimeType || type || 'audio/webm').split(';')[0];
+      resolve({ heard, blob: new Blob(chunks, { type: kind }), ext: kind.split('/')[1] });
+    };
+    signal.addEventListener('abort', stop, { once: true });
+    if (audio) {
+      const meter = audio.createAnalyser();
+      audio.createMediaStreamSource(stream).connect(meter);
+      const wave = new Float32Array(meter.fftSize);
+      const ear = makeEar();
+      timer = setInterval(() => {
+        meter.getFloatTimeDomainData(wave);
+        const state = ear(Math.sqrt(wave.reduce((sum, v) => sum + v * v, 0) / wave.length), Date.now());
+        if (state === 'listening') return;
+        heard = state === 'done';
+        stop();
+      }, 80);
+    } else timer = setTimeout(stop, 60_000);
+    recorder.start();
+  });
+}
+
+$('mic').addEventListener('click', async () => {
+  if (stopMic) { stopMic.abort(); return; }
+  if (!voiceReady()) return;
+  stopMic = new AbortController();
   micState('Terminar de hablar', '⏹', 'Escuchando… toque para terminar');
+  let sound;
+  try { sound = await record(stopMic.signal); } catch { micState('Hablar', '🎤', 'Falta permitir el micrófono.'); return; } finally { stopMic = null; }
+  lastUse = Date.now();
+  micState('Hablar', '⏳', 'Escribiendo lo que dijo…', true);
+  try {
+    const text = await transcribe(sound.blob, sound.ext);
+    $('input').value = [$('input').value.trim(), text].filter(Boolean).join(' ');
+    resize();
+    micState('Hablar', '🎤', text ? '' : 'No escuché nada.');
+    $('input').focus();
+  } catch { micState('Hablar', '🎤', 'No pude entender el audio.'); }
 });
+
+// ---------- Conversar ----------
+// Escucha, envía, lee la respuesta y vuelve a escuchar, hasta que se toque Terminar.
+
+let audioContext = null;
+let wakeUp = null; // Continúa cuando está en pausa
+
+function talkState(mode, status, text = '') {
+  $('talk').dataset.mode = mode;
+  $('talk-status').textContent = status;
+  $('talk-text').textContent = text;
+}
+
+$('talk-open').addEventListener('click', async () => {
+  if (abort || stopMic || talk || !voiceReady()) return;
+  if (!localVoice()) { micState('Hablar', '🎤', 'Este celular no tiene una voz en español. Instálela en sus ajustes, en "Texto a voz".'); return; }
+  // El celular solo permite hablar y escuchar si todo arranca con este toque.
+  audioContext ??= new AudioContext();
+  audioContext.resume();
+  speechSynthesis.cancel();
+  speechSynthesis.speak(new SpeechSynthesisUtterance(' '));
+  talk = new AbortController();
+  micState('Hablar', '🎤', '');
+  const { signal } = talk;
+  const child = kid();
+  const face = el('img');
+  face.src = 'icon-192.png';
+  face.alt = '';
+  $('talk-face').replaceChildren(child ? drawBuddy(child.buddy) : face);
+  $('talk').showModal();
+  let screen;
+  try { screen = await navigator.wakeLock?.request('screen'); } catch { /* La pantalla puede apagarse; no es grave. */ }
+  try { await converse(signal, child); } catch (e) {
+    if (!signal.aborted) micState('Hablar', '🎤', e.name === 'NotAllowedError' ? 'Falta permitir el micrófono.' : 'No pude entender el audio.');
+  }
+  screen?.release();
+  endTalk();
+});
+
+async function converse(signal, child) {
+  const say = (kidText, adultText) => (child ? kidText : adultText);
+  while (!signal.aborted) {
+    lastUse = Date.now();
+    talkState('listen', say('Te escucho…', 'Le escucho…'));
+    const sound = await record(signal, audioContext);
+    if (signal.aborted) return;
+    if (!sound.heard) { // Nadie habló: se apaga el micrófono hasta que lo toquen.
+      talkState('pause', say('Tócame para seguir hablando', 'Toque la imagen para seguir hablando'));
+      await new Promise((resolve) => { wakeUp = resolve; signal.addEventListener('abort', resolve, { once: true }); });
+      wakeUp = null;
+      continue;
+    }
+    talkState('think', say('Entendiendo…', 'Entendiendo…'));
+    const text = await transcribe(sound.blob, sound.ext);
+    if (signal.aborted) return;
+    if (!/[\p{L}\d]/u.test(text)) continue;
+    talkState('think', say('Estoy pensando…', 'Pensando…'), text);
+    // Sin pantalla de confirmación: los datos privados reconocidos se ocultan siempre.
+    await (child ? kidSend(text) : dispatch(text, findSensitive(text)));
+    if (signal.aborted) return;
+    const chat = current();
+    const reply = chat.messages.at(-1);
+    if (reply.role !== 'assistant') { await speak('Ahora no pude responder.'); return; }
+    const words = unmask(reply.content, chat.map);
+    talkState('speak', say('Tócame para interrumpir', 'Toque la imagen para interrumpir'), words);
+    if (reply.help) { // Asunto grave: se deja a la vista la ayuda y el botón para llamar.
+      $('talk').close();
+      await speak(words);
+      return;
+    }
+    await speak(words);
+  }
+}
+
+function endTalk() {
+  if (!talk) return;
+  talk.abort();
+  talk = null;
+  abort?.abort();
+  speechSynthesis.cancel();
+  if ($('talk').open) $('talk').close();
+  lastUse = Date.now();
+}
+$('talk-end').addEventListener('click', endTalk);
+$('talk').addEventListener('cancel', endTalk);
+$('talk-face').addEventListener('click', () => {
+  if (wakeUp) wakeUp();
+  else if ($('talk').dataset.mode === 'speak') speechSynthesis.cancel();
+});
+// Nunca escucha con la app en segundo plano.
+document.addEventListener('visibilitychange', () => { if (document.hidden) { endTalk(); stopMic?.abort(); } });
 
 function transcribe(blob, ext) {
   const options = ['whisper-large-v3-turbo', 'whisper-large-v3'].map((model) => ({ provider: 'groq', model }));
@@ -556,17 +767,35 @@ function transcribe(blob, ext) {
 
 // ---------- Modo familia ----------
 
-const localVoice = () => globalThis.speechSynthesis?.getVoices().find((v) => v.localService && v.lang.startsWith('es'));
+// Solo voces instaladas en el teléfono: así el texto no sale a internet. Se prefieren las latinoamericanas.
+function localVoice() {
+  const voices = (globalThis.speechSynthesis?.getVoices() ?? []).filter((v) => v.localService && v.lang.startsWith('es'));
+  return voices.find((v) => !/^es[-_]ES/.test(v.lang)) ?? voices[0];
+}
+
+// Lee en voz alta y termina cuando acaba o cuando alguien la interrumpe.
+async function speak(text) {
+  speechSynthesis.cancel();
+  const voice = localVoice();
+  for (const part of toSpeech(text)) {
+    const ok = await new Promise((resolve) => {
+      const u = new SpeechSynthesisUtterance(part);
+      u.voice = voice;
+      u.lang = voice.lang;
+      u.onend = () => resolve(true);
+      u.onerror = () => resolve(false);
+      speechSynthesis.speak(u);
+    });
+    if (!ok) return;
+  }
+}
 
 function speakButton(text) {
   const b = el('button', 'link', 'Escuchar');
   b.type = 'button';
   b.addEventListener('click', () => {
     if (speechSynthesis.speaking) { speechSynthesis.cancel(); return; }
-    const u = new SpeechSynthesisUtterance(text.replace(/[*#`]/g, ''));
-    u.voice = localVoice(); // Voz del propio teléfono: el texto no sale a internet.
-    u.lang = u.voice.lang;
-    speechSynthesis.speak(u);
+    speak(text);
   });
   return b;
 }
@@ -608,7 +837,7 @@ function kidSend(text) {
   resize();
   save();
   render();
-  if (!urgent) answer(chat);
+  return urgent ? undefined : answer(chat);
 }
 
 // Revisa pregunta y respuesta. Si ningún filtro contesta bien, lanza un error y no se muestra nada.
@@ -632,7 +861,7 @@ async function kidAnswer(chat) {
   const box = $('messages');
   const clean = (t) => mask(t, findSensitive(t, privateWords(child)), chat.map);
   const visible = chat.messages.filter((m) => !m.local);
-  const { history, photo } = toHistory(buddyPrompt(child, clean), visible, photos);
+  const { history, photo } = toHistory(buddyPrompt(child, clean) + (talk ? VOICE_PROMPT : ''), visible, photos);
   const options = candidates('auto', data.providers, data.family, Boolean(photo));
   if (!options.length) {
     box.append(el('p', 'error', photo ? 'Todavía no puedo ver fotos. Pide ayuda a una persona adulta.' : 'Todavía no puedo responder. Pide a una persona adulta que conecte y autorice una IA gratuita en Ajustes.'));
@@ -819,6 +1048,15 @@ function renderFamily() {
   for (const p of fam.profiles) {
     const row = el('div', 'row between');
     row.append(el('span', '', `${p.nick}, ${AGES[p.age][0]}`));
+    const rename = el('button', '', 'Cambiar apodo');
+    rename.addEventListener('click', () => {
+      const next = prompt('Nuevo apodo', p.nick)?.trim().slice(0, 20);
+      if (!next) return;
+      p.nick = next;
+      for (const c of data.chats) if (c.profile === p.id) c.map['[NOMBRE_1]'] = next;
+      done();
+    });
+    row.append(rename);
     if (fam.profiles.length > 1) {
       const del = el('button', 'danger', 'Quitar');
       del.addEventListener('click', () => {
@@ -964,13 +1202,28 @@ const renderProviders = () => $('providers').replaceChildren(...Object.keys(PROV
 
 async function openSettings() {
   if (abort || !(await askAdult())) return;
+  renderSettings();
+  $('settings').showModal();
+}
+
+function renderSettings() {
   renderProviders();
   renderFamily();
+  $('my-name').value = data.me ?? '';
+  $('face-set').hidden = !faceSaved();
+  $('face-set').textContent = faceSaved()?.sealed ? 'Quitar Face ID o huella' : 'Activar Face ID o huella';
   $('collect').checked = data.collect;
-  $('settings').showModal();
 }
 $('open-settings').addEventListener('click', openSettings);
 $('collect').addEventListener('change', () => { data.collect = $('collect').checked; save(); });
+$('my-name').addEventListener('change', () => { data.me = $('my-name').value.trim(); save(); render(); });
+$('face-set').addEventListener('click', () => {
+  const on = faceSaved()?.sealed;
+  localStorage.removeItem(FACE);
+  if (on) { localStorage.setItem(FACE, '{}'); renderSettings(); return; }
+  alert('Se bloqueará la app. Escriba su contraseña y toque Activar.');
+  lock();
+});
 $('lock-now').addEventListener('click', lock);
 $('wipe').addEventListener('click', wipe);
 

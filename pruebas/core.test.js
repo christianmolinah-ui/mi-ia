@@ -159,6 +159,20 @@ test('si eligió una IA y no responde, siguen las demás', () => {
   assert.deepEqual(c.candidates('openrouter|b', { groq: p(['a']), openrouter: p(['b', 'd']) }).map((x) => x.model), ['b', 'a', 'd']);
 });
 
+test('oído: espera la voz, ignora golpes y termina con el silencio', () => {
+  const run = (levels) => { const ear = c.makeEar(); let t = 0; for (const [level, ms] of levels) for (const end = t + ms; t < end; t += 80) { const s = ear(level, t); if (s !== 'listening') return [s, t]; } return ['listening', t]; };
+  assert.equal(run([[0.005, 1000], [0.1, 1500], [0.005, 600], [0.1, 800], [0.005, 1000]])[0], 'listening'); // una pausa corta no corta la frase
+  assert.equal(run([[0.005, 1000], [0.1, 1500], [0.005, 2000]])[0], 'done');
+  assert.equal(run([[0.005, 1000], [0.3, 80], [0.005, 13000]])[0], 'silence');
+  assert.equal(run([[0.1, 70000]])[0], 'done');
+});
+
+test('voz: quita símbolos y divide en trozos cortos', () => {
+  assert.deepEqual(c.toSpeech('**¡Hola!** 🐟\n- Uno\n```js\nx()\n```'), ['¡Hola!', 'Uno']);
+  assert.ok(c.toSpeech('palabra '.repeat(100)).every((s) => s.length <= 200));
+  assert.deepEqual(c.toSpeech('🐟'), []);
+});
+
 test('fotos: solo modelos que las entienden, y solo la más reciente', () => {
   const p = (...models) => ({ auto: true, models });
   const all = { groq: p('openai/gpt-oss-120b', 'qwen/qwen3.8-27b'), openrouter: p('z-ai/glm-5.3:free', 'google/gemma-4-31b-it:free') };

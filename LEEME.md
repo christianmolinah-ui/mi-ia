@@ -25,7 +25,8 @@ Gemini solo participa si usted marca su casilla en Ajustes. El modo niñas rota 
 
 ## Voz y fotos
 
-- **Voz (🎤):** toque para hablar y otra vez para terminar. El texto queda en el cuadro para revisarlo antes de enviar. El audio va a Groq, sin ocultar datos.
+- **Conversar:** hable con naturalidad; al callarse, la app responde en voz alta y vuelve a escuchar. Tocar la imagen la interrumpe. El micrófono se apaga con "Terminar", al salir de la app o tras 12 segundos sin voz.
+- **Dictar (🎤):** toque para hablar y otra vez para terminar. El texto queda en el cuadro para revisarlo antes de enviar. El audio va a Groq, sin ocultar datos.
 - **Fotos (📷):** antes de enviar se pueden tapar partes con el dedo. Se elimina la ubicación, no se guardan y desaparecen al bloquear la app.
 - **Modo niñas:** ambas empiezan apagadas. Se autorizan en Ajustes, Modo familia. Cada foto se revisa antes de responder, pero para eso ya se envió a la IA.
 
@@ -36,7 +37,7 @@ Gemini solo participa si usted marca su casilla en Ajustes. El modo niñas rota 
 3. En Ajustes, "Modo familia": crea el código de adulto, pone un apodo, la edad, las palabras privadas y el teléfono de confianza, y autoriza Groq.
 4. La niña personaliza a su compañía: nombre, personaje, color, accesorio, papel y forma de ser.
 
-Para usar usted la app con todas las IA: Ajustes, código de adulto, "Usar la app como persona adulta". Al bloquear o reabrir, vuelve al modo niñas.
+Al entrar, la app pregunta "¿Quién eres?". La persona adulta entra con su código y puede usar todas las IA. Al bloquear o reabrir, vuelve al modo niñas.
 
 Para abrir la app se usa la contraseña. El código de adulto protege los ajustes y el borrado de chats: no lo comparta con ellas.
 Usa Groq, cuyo titular debe ser mayor de edad y responde por el uso de menores, o Mistral, que admite menores con autorización pero pide saldo.
@@ -47,6 +48,7 @@ La app revisa cada respuesta con un segundo modelo antes de mostrarla. Si el fil
 
 - Claves y conversaciones se guardan cifradas en el teléfono. Si olvida la contraseña, no se recuperan.
 - Reconoce y oculta correos, teléfonos, documentos, tarjetas, cuentas y contraseñas antes de enviar.
+- Se puede entrar con Face ID o huella (en iPhone, iOS 18 o posterior). La cara nunca llega a la app: el teléfono solo entrega una llave.
 - Se bloquea tras 5 minutos sin uso (30 en modo familia).
 - Solo puede conectarse a su propia dirección y a las cuatro IA.
 
