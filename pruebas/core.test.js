@@ -122,3 +122,12 @@ test('la IA que pide saldo queda fuera un día', () => {
   // Que las demás estén en pausa no autoriza a usar Gemini.
   assert.deepEqual(names({ groq: m({ paused }), gemini: m({ auto: false }) }), []);
 });
+
+test('varias a la vez: un equipo por servicio y respeta permisos y pausas', () => {
+  const p = (models, extra) => ({ auto: true, models, ...extra });
+  const names = (x) => c.teams(x).map((g) => g[0].provider);
+  assert.deepEqual(names({ groq: p(['a', 'b']), openrouter: p(['c']), gemini: p(['d'], { auto: false }) }), ['groq', 'openrouter']);
+  assert.deepEqual(names({ groq: p(['a']), openrouter: p(['c'], { paused: Date.now() }), gemini: p(['d']) }), ['groq', 'gemini']);
+  assert.deepEqual(c.teams({ groq: p(['a', 'b']) }), [[{ provider: 'groq', model: 'a' }], [{ provider: 'groq', model: 'b' }]]);
+  assert.deepEqual(c.teams({}), []);
+});

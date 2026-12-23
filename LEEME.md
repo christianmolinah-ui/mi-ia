@@ -17,12 +17,19 @@ Después cree su contraseña dentro de la app ya instalada y conecte una IA en A
 Si una IA pide saldo, la app la pone en pausa y sigue con las demás. La prueba otra vez al día siguiente, o antes con "Volver a probar" en Ajustes.
 La app no puede ver su facturación: si carga saldo o registra una tarjeta en un servicio, el uso puede costarle.
 
+## Varias a la vez
+
+En la lista de arriba, "Varias a la vez" pregunta al mismo tiempo a cada IA conectada y une las respuestas en una. Gasta más del límite gratuito que Automático.
+Gemini solo participa si usted marca su casilla en Ajustes. No está disponible en el modo niñas.
+
 ## Modo familia
 
 1. La persona adulta crea su cuenta de Groq (gratis) y conecta la clave en Ajustes.
 2. En la consola de Groq, Data Controls, puede activar "Zero Data Retention".
 3. En Ajustes, "Modo familia": crea el código de adulto, pone un apodo, la edad, las palabras privadas y el teléfono de confianza, y autoriza Groq.
 4. La niña personaliza a su compañía: nombre, personaje, color, accesorio, papel y forma de ser.
+
+Para usar usted la app con todas las IA: Ajustes, código de adulto, "Usar la app como persona adulta". Al bloquear o reabrir, vuelve al modo niñas.
 
 Para abrir la app se usa la contraseña. El código de adulto protege los ajustes y el borrado de chats: no lo comparta con ellas.
 Usa Groq, cuyo titular debe ser mayor de edad y responde por el uso de menores, o Mistral, que admite menores con autorización pero pide saldo.
