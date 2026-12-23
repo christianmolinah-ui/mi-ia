@@ -45,7 +45,13 @@
   <div id="messages" aria-live="polite"></div>
   <form id="composer">
     <textarea id="input" rows="1" placeholder="Escriba su pregunta" aria-label="Escriba su pregunta"></textarea>
-    <button id="send" class="primary">Enviar</button>
+    <div class="tools">
+      <button type="button" id="mic" class="icon" aria-label="Hablar">🎤</button>
+      <button type="button" id="photo" class="icon" aria-label="Agregar foto">📷</button>
+      <input type="file" id="photo-file" accept="image/*" hidden>
+      <span id="tool-note" role="status"></span>
+      <button id="send" class="primary">Enviar</button>
+    </div>
   </form>
 </main>
 
@@ -93,6 +99,17 @@
   <label for="buddy-likes">¿Qué te gusta?</label>
   <input id="buddy-likes" maxlength="100" autocomplete="off" placeholder="Dibujar, los gatos, el fútbol">
   <div class="stack"><button class="primary" id="buddy-save">Guardar</button></div>
+</dialog>
+
+<dialog id="photo-edit">
+  <h2>Antes de usar la foto</h2>
+  <p id="photo-tip"></p>
+  <canvas id="photo-canvas"></canvas>
+  <div class="stack">
+    <button class="primary" id="photo-use">Usar esta foto</button>
+    <button id="photo-undo">Quitar lo tapado</button>
+    <button class="close">Cancelar</button>
+  </div>
 </dialog>
 
 <dialog id="adult">

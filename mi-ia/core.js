@@ -176,22 +176,27 @@ export const isPaused = (saved, now = Date.now()) => Boolean(saved.paused) && no
 
 // Orden en que se intentan las IA. Automático deja fuera las menos privadas, salvo permiso o que sea la única.
 // `family` son los ajustes del modo familia, si está activo.
+// Modelos gratuitos que entienden fotos.
+const SEES = { groq: /^qwen\/qwen3\.[6-9]/, openrouter: /gemma-4|-vl|omni|particle-1/, gemini: /gemini/, mistral: /^mistral-/ };
+export const sees = ({ provider, model }) => SEES[provider].test(model);
+
 const PER_SERVICE = 6;
-export function candidates(choice, connected, family = null) {
+export function candidates(choice, connected, family = null, photo = false) {
+  const fits = (provider, model) => !photo || sees({ provider, model });
   if (family) {
     return Object.entries(PROVIDERS)
       .filter(([id, p]) => connected[id] && !isPaused(connected[id]) && (p.minors === true || (p.minors === 'consent' && family[id] === true)))
       .flatMap(([provider, p]) => connected[provider].models
-        .filter((m) => !p.childModels || p.childModels.test(m)).slice(0, PER_SERVICE).map((model) => ({ provider, model })));
+        .filter((m) => (!p.childModels || p.childModels.test(m)) && fits(provider, m)).slice(0, PER_SERVICE).map((model) => ({ provider, model })));
   }
   if (choice !== 'auto') { // Primero la elegida; si no responde, las demás.
     const i = choice.indexOf('|');
     const chosen = { provider: choice.slice(0, i), model: choice.slice(i + 1) };
-    return [chosen, ...candidates('auto', connected).filter((o) => o.provider !== chosen.provider || o.model !== chosen.model)];
+    return [...(fits(chosen.provider, chosen.model) ? [chosen] : []), ...candidates('auto', connected, null, photo).filter((o) => o.provider !== chosen.provider || o.model !== chosen.model)];
   }
   const ids = Object.keys(PROVIDERS).filter((id) => connected[id]);
   const usable = ids.length === 1 ? ids : ids.filter((id) => connected[id].auto);
-  return usable.filter((id) => !isPaused(connected[id])).flatMap((provider) => connected[provider].models.slice(0, PER_SERVICE).map((model) => ({ provider, model })));
+  return usable.filter((id) => !isPaused(connected[id])).flatMap((provider) => connected[provider].models.filter((m) => fits(provider, m)).slice(0, PER_SERVICE).map((model) => ({ provider, model })));
 }
 
 // ---------- Rotación ----------
@@ -237,8 +242,23 @@ export async function rotate(options, tryOne, { signal, usable = () => true, onF
   }
 }
 
+// Prepara la conversación. Solo viaja la foto más reciente, y solo mientras se sigue hablando de ella.
+export function toHistory(system, messages, photos) {
+  const recent = messages.slice(-20);
+  const shown = recent.slice(-6).findLast((m) => photos.has(m));
+  return {
+    photo: shown, // Mensaje que lleva la foto, si hay.
+    history: [{ role: 'system', content: system }, ...recent.map((m) => ({
+      role: m.role,
+      content: m === shown
+        ? [{ type: 'text', text: m.content }, { type: 'image_url', image_url: { url: photos.get(m).url } }] : m.content,
+    }))],
+  };
+}
+
 export function buildRequest(provider, model, messages, allowCollection) {
   const body = { model, messages, stream: true };
+  if (provider === 'groq' && model.startsWith('qwen/')) body.reasoning_effort = 'none';
   if (provider === 'openrouter' && !allowCollection) body.provider = { data_collection: 'deny' };
   return body;
 }

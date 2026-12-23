@@ -158,3 +158,17 @@ test('si eligió una IA y no responde, siguen las demás', () => {
   const p = (models) => ({ auto: true, models });
   assert.deepEqual(c.candidates('openrouter|b', { groq: p(['a']), openrouter: p(['b', 'd']) }).map((x) => x.model), ['b', 'a', 'd']);
 });
+
+test('fotos: solo modelos que las entienden, y solo la más reciente', () => {
+  const p = (...models) => ({ auto: true, models });
+  const all = { groq: p('openai/gpt-oss-120b', 'qwen/qwen3.8-27b'), openrouter: p('z-ai/glm-5.3:free', 'google/gemma-4-31b-it:free') };
+  assert.deepEqual(c.candidates('groq|openai/gpt-oss-120b', all, null, true).map((x) => x.model), ['qwen/qwen3.8-27b', 'google/gemma-4-31b-it:free']);
+  assert.deepEqual(c.candidates('auto', all, { groq: true }, true).map((x) => x.model), ['qwen/qwen3.8-27b']);
+  const m = [1, 2, 3].map((i) => ({ role: 'user', content: String(i) }));
+  const photos = new Map([[m[0], { url: 'A' }], [m[1], { url: 'B' }]]);
+  const { history, photo } = c.toHistory('s', m, photos);
+  assert.equal(photo, m[1]);
+  assert.equal(history[1].content, '1');
+  assert.equal(history[2].content[1].image_url.url, 'B');
+  assert.equal(c.toHistory('s', m, new Map()).photo, undefined);
+});

@@ -23,6 +23,12 @@ La app usa una IA gratuita y, cuando llega a su límite, pasa sola a la siguient
 Solo muestra un mensaje si ninguna respondió. Mientras más IA gratuitas conecte, menos pasará.
 Gemini solo participa si usted marca su casilla en Ajustes. El modo niñas rota entre los modelos de Groq.
 
+## Voz y fotos
+
+- **Voz (🎤):** toque para hablar y otra vez para terminar. El texto queda en el cuadro para revisarlo antes de enviar. El audio va a Groq, sin ocultar datos.
+- **Fotos (📷):** antes de enviar se pueden tapar partes con el dedo. Se elimina la ubicación, no se guardan y desaparecen al bloquear la app.
+- **Modo niñas:** ambas empiezan apagadas. Se autorizan en Ajustes, Modo familia. Cada foto se revisa antes de responder, pero para eso ya se envió a la IA.
+
 ## Modo familia
 
 1. La persona adulta crea su cuenta de Groq (gratis) y conecta la clave en Ajustes.
