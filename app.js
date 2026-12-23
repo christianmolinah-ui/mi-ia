@@ -1,9 +1,9 @@
 import {
   PROVIDERS, buildRequest, candidates, deriveKey, explainError, findSensitive, hashCode, isPaused, mask, newSalt,
-  pickModels, readStream, rotate, seal, unmask, unseal,
+  pickModels, readStream, rotate, seal, toHistory, unmask, unseal,
 } from './core.js';
 import {
-  AGES, CHECK_POLICY, HELP_TEXT, LOOKS, NO_TEXT, ROLES, STARTERS, VIBES, buddyPrompt, classifierVerdict, drawBuddy,
+  AGES, CHECK_POLICY, HELP_TEXT, LOOKS, NO_TEXT, PHOTO_POLICY, PHOTO_TEXT, ROLES, STARTERS, VIBES, buddyPrompt, classifierVerdict, drawBuddy,
   isUrgent, newBuddy, replyText, verdict,
 } from './buddy.js';
 
@@ -24,6 +24,7 @@ const BASE_PROMPT = ' Responde en el idioma del usuario. Si no estás seguro de 
   + 'Las etiquetas entre corchetes como [CORREO_1] son datos ocultos: cópialas tal cual y no pidas el dato real.';
 
 let key, salt, data, abort;
+const photos = new WeakMap(); // mensaje -> foto
 
 // ---------- Guardado cifrado ----------
 
@@ -171,6 +172,8 @@ function bubble(message, map) {
   if (message.role === 'user') body.textContent = unmask(message.content, map);
   else renderText(body, unmask(message.content, map));
   if (kid() && message.role === 'assistant') node.append(drawBuddy(kid().buddy));
+  if (photos.has(message)) node.append(photos.get(message).canvas);
+  else if (message.photo) node.append(el('footer', '', 'Foto no guardada'));
   node.append(body);
   if (message.help) node.append(...helpButtons());
   if (message.by) {
@@ -184,7 +187,7 @@ function bubble(message, map) {
       } catch { copy.textContent = 'No se pudo copiar'; }
     });
     foot.append(copy);
-    if (kid() && localVoice()) foot.append(speakButton(unmask(message.content, map)));
+    if (localVoice()) foot.append(speakButton(unmask(message.content, map)));
     node.append(foot);
   }
   if (message.role === 'user' && /\[[A-Z_]+_\d+\]/.test(message.content)) {
@@ -213,6 +216,9 @@ function render() {
   $('open-buddy').hidden = !child;
   if (child) $('open-buddy').replaceChildren(drawBuddy(child.buddy), el('span', '', child.buddy.name || 'Crea tu compañía'));
   $('input').placeholder = child ? 'Escríbeme aquí' : 'Escriba su pregunta';
+
+  $('mic').hidden = Boolean(child) && !(data.family.groq && data.family.voice);
+  $('photo').hidden = Boolean(child) && !data.family.photos;
 
   const box = $('messages');
   box.replaceChildren();
@@ -277,7 +283,7 @@ for (const b of document.querySelectorAll('dialog .close')) b.addEventListener('
 function request(provider, path, options = {}, secret = data.providers[provider].key) {
   return fetch(PROVIDERS[provider].base + path, {
     ...options,
-    headers: { Authorization: `Bearer ${secret}`, ...(options.body && { 'Content-Type': 'application/json' }) },
+    headers: { Authorization: `Bearer ${secret}`, ...(typeof options.body === 'string' && { 'Content-Type': 'application/json' }) },
     credentials: 'omit',
     referrerPolicy: 'no-referrer',
   });
@@ -286,15 +292,12 @@ function request(provider, path, options = {}, secret = data.providers[provider]
 async function answer(chat) {
   if (chat.profile) return kidAnswer(chat);
   const box = $('messages');
-  const options = candidates(data.choice, data.providers);
+  const { history, photo } = toHistory(AGENTS[chat.agent][1] + BASE_PROMPT, chat.messages, photos);
+  const options = candidates(data.choice, data.providers, null, Boolean(photo));
   if (!options.length) {
-    box.append(el('p', 'error', 'Ninguna IA gratuita está lista. Conecte otra en Ajustes o elíjala en la lista de arriba.'));
+    box.append(el('p', 'error', photo ? 'Ninguna IA conectada entiende fotos. Conecte Groq en Ajustes.' : 'Ninguna IA gratuita está lista. Conecte otra en Ajustes o elíjala en la lista de arriba.'));
     return;
   }
-  const history = [
-    { role: 'system', content: AGENTS[chat.agent][1] + BASE_PROMPT },
-    ...chat.messages.slice(-20).map(({ role, content }) => ({ role, content })),
-  ];
   const reply = { role: 'assistant', content: '', by: '' };
   const node = el('article', 'assistant');
   const body = el('div', 'body', 'Pensando…');
@@ -372,7 +375,7 @@ function showError(chat, error, detail, canRetry) {
 
 function dispatch(text, findings) {
   const chat = current() ?? newChat();
-  chat.messages.push({ role: 'user', content: mask(text, findings, chat.map) });
+  chat.messages.push(withPhoto({ role: 'user', content: mask(text, findings, chat.map) }));
   $('input').value = '';
   resize();
   save();
@@ -388,7 +391,7 @@ const TYPE_NAMES = {
 $('composer').addEventListener('submit', (e) => {
   e.preventDefault();
   if (abort) { abort.abort(); return; }
-  const text = $('input').value.trim();
+  const text = $('input').value.trim() || (draftPhoto ? 'Explícame esta foto.' : '');
   if (!text) return;
   if (kid()) { kidSend(text); return; }
   if (!Object.keys(data.providers).length) { openSettings(); return; }
@@ -422,6 +425,134 @@ function resize() {
   t.style.height = `${Math.min(t.scrollHeight + 2, 160)}px`; // +2 por el borde
 }
 $('input').addEventListener('input', resize);
+
+// ---------- Fotos ----------
+// Viven solo en la memoria: nunca se guardan y desaparecen al bloquear la app.
+
+let draftPhoto = null;
+
+function clearPhoto() {
+  draftPhoto = null;
+  $('tool-note').textContent = '';
+}
+
+function withPhoto(message) {
+  if (draftPhoto) {
+    photos.set(message, draftPhoto);
+    message.photo = true;
+    clearPhoto();
+  }
+  return message;
+}
+
+const canvas = $('photo-canvas');
+const pen = canvas.getContext('2d');
+let original = null;
+let boxes = [];
+
+function drawPhoto(extra = []) {
+  pen.drawImage(original, 0, 0, canvas.width, canvas.height);
+  pen.fillStyle = '#000';
+  for (const [a, b] of [...boxes, ...extra]) pen.fillRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+}
+
+$('photo').addEventListener('click', () => { if (!abort) $('photo-file').click(); });
+$('photo-file').addEventListener('change', async () => {
+  const file = $('photo-file').files[0];
+  $('photo-file').value = '';
+  if (!file) return;
+  try { original = await createImageBitmap(file); } catch { $('tool-note').textContent = 'No pude abrir esa foto.'; return; }
+  // Redibujarla más pequeña también elimina la ubicación y los demás datos ocultos del archivo.
+  const scale = Math.min(1, 1024 / Math.max(original.width, original.height));
+  canvas.width = Math.round(original.width * scale);
+  canvas.height = Math.round(original.height * scale);
+  boxes = [];
+  drawPhoto();
+  $('photo-tip').textContent = kid()
+    ? 'Que no salgan personas, uniformes ni direcciones. Pasa el dedo sobre lo que quieras tapar.'
+    : 'La IA verá todo lo que no tape. Pase el dedo sobre caras, documentos o direcciones para ocultarlos.';
+  $('photo-edit').showModal();
+});
+
+const pointAt = (e) => {
+  const r = canvas.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * canvas.width / r.width, y: (e.clientY - r.top) * canvas.height / r.height };
+};
+let from = null;
+canvas.addEventListener('pointerdown', (e) => { from = pointAt(e); canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointermove', (e) => { if (from) drawPhoto([[from, pointAt(e)]]); });
+canvas.addEventListener('pointerup', (e) => { if (from) { boxes.push([from, pointAt(e)]); from = null; drawPhoto(); } });
+canvas.addEventListener('pointercancel', () => { from = null; drawPhoto(); });
+$('photo-undo').addEventListener('click', () => { boxes = []; drawPhoto(); });
+$('photo-use').addEventListener('click', () => {
+  const small = el('canvas', 'thumb');
+  const k = Math.min(1, 320 / Math.max(canvas.width, canvas.height));
+  small.width = Math.round(canvas.width * k);
+  small.height = Math.round(canvas.height * k);
+  small.getContext('2d').drawImage(canvas, 0, 0, small.width, small.height);
+  draftPhoto = { url: canvas.toDataURL('image/jpeg', 0.8), canvas: small };
+  $('tool-note').textContent = 'Foto lista';
+  $('photo-edit').close();
+  $('input').focus();
+});
+
+// ---------- Voz ----------
+
+let recorder = null;
+
+function micState(label, icon, note, disabled = false) {
+  $('mic').setAttribute('aria-label', label);
+  $('mic').textContent = icon;
+  $('mic').disabled = disabled;
+  $('tool-note').textContent = note || (draftPhoto ? 'Foto lista' : '');
+}
+
+$('mic').addEventListener('click', async () => {
+  if (recorder) { recorder.stop(); return; }
+  if (!data.providers.groq || isPaused(data.providers.groq)) { micState('Hablar', '🎤', 'Para hablar hay que conectar Groq.'); return; }
+  if (!kid() && !data.voiceOk) {
+    if (!confirm('Su voz se enviará a Groq para convertirla en texto. No diga contraseñas ni datos bancarios. ¿Continuar?')) return;
+    data.voiceOk = true;
+    save();
+  }
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { micState('Hablar', '🎤', 'Falta permitir el micrófono.'); return; }
+  const type = ['audio/webm', 'audio/mp4', 'audio/ogg'].find((t) => MediaRecorder.isTypeSupported(t));
+  recorder = new MediaRecorder(stream, type ? { mimeType: type } : {});
+  const chunks = [];
+  const limit = setTimeout(() => recorder?.stop(), 60_000);
+  recorder.ondataavailable = (e) => chunks.push(e.data);
+  recorder.onstop = async () => {
+    clearTimeout(limit);
+    for (const track of stream.getTracks()) track.stop();
+    const kind = (recorder.mimeType || type || 'audio/webm').split(';')[0];
+    recorder = null;
+    lastUse = Date.now();
+    micState('Hablar', '⏳', 'Escribiendo lo que dijo…', true);
+    try {
+      const text = await transcribe(new Blob(chunks, { type: kind }), kind.split('/')[1]);
+      $('input').value = [$('input').value.trim(), text].filter(Boolean).join(' ');
+      resize();
+      micState('Hablar', '🎤', text ? '' : 'No escuché nada.');
+      $('input').focus();
+    } catch { micState('Hablar', '🎤', 'No pude entender el audio.'); }
+  };
+  recorder.start();
+  micState('Terminar de hablar', '⏹', 'Escuchando… toque para terminar');
+});
+
+function transcribe(blob, ext) {
+  const options = ['whisper-large-v3-turbo', 'whisper-large-v3'].map((model) => ({ provider: 'groq', model }));
+  return rotate(options, async ({ provider, model }) => {
+    const form = new FormData();
+    form.append('file', blob, `voz.${ext}`);
+    form.append('model', model);
+    if (kid()) form.append('language', 'es');
+    const res = await request(provider, '/audio/transcriptions', { method: 'POST', body: form });
+    if (!res.ok) throw Object.assign(new Error(explainError(res.status)), { status: res.status });
+    return ((await res.json()).text ?? '').trim();
+  }, { patience: 30_000 });
+}
 
 // ---------- Modo familia ----------
 
@@ -470,6 +601,8 @@ function kidSend(text) {
   const urgent = isUrgent(text);
   // Aquí los datos privados se ocultan siempre, sin preguntar.
   chat.messages.push({ role: 'user', content: mask(text, findSensitive(text, privateWords(child)), chat.map), local: urgent });
+  if (urgent) clearPhoto();
+  else withPhoto(chat.messages.at(-1));
   if (urgent) chat.messages.push({ role: 'assistant', content: HELP_TEXT, help: true, local: true });
   $('input').value = '';
   resize();
@@ -497,17 +630,14 @@ function review(provider, question, content) {
 async function kidAnswer(chat) {
   const child = kid();
   const box = $('messages');
-  const options = candidates('auto', data.providers, data.family);
-  if (!options.length) {
-    box.append(el('p', 'error', 'Todavía no puedo responder. Pide a una persona adulta que conecte y autorice una IA gratuita en Ajustes.'));
-    return;
-  }
   const clean = (t) => mask(t, findSensitive(t, privateWords(child)), chat.map);
   const visible = chat.messages.filter((m) => !m.local);
-  const history = [
-    { role: 'system', content: buddyPrompt(child, clean) },
-    ...visible.slice(-20).map(({ role, content }) => ({ role, content })),
-  ];
+  const { history, photo } = toHistory(buddyPrompt(child, clean), visible, photos);
+  const options = candidates('auto', data.providers, data.family, Boolean(photo));
+  if (!options.length) {
+    box.append(el('p', 'error', photo ? 'Todavía no puedo ver fotos. Pide ayuda a una persona adulta.' : 'Todavía no puedo responder. Pide a una persona adulta que conecte y autorice una IA gratuita en Ajustes.'));
+    return;
+  }
   const question = visible.at(-1);
   const node = el('article', 'assistant thinking');
   node.append(drawBuddy(child.buddy), el('div', 'body', 'Estoy pensando…'));
@@ -521,9 +651,22 @@ async function kidAnswer(chat) {
   let stopped = false;
   try {
     reply = await rotate(options, async ({ provider, model }) => {
-      const res = await post(provider, '/chat/completions', {
-        model, messages: history, max_tokens: 1500, ...(model.includes('gpt-oss') && { reasoning_effort: 'low' }),
-      });
+      const effort = model.includes('gpt-oss') ? { reasoning_effort: 'low' } : model.startsWith('qwen/') ? { reasoning_effort: 'none' } : {};
+      if (photo && !photo.checked) { // La foto se revisa antes de responder.
+        const seen = classifierVerdict(replyText(await (await post(provider, '/chat/completions', {
+          model, max_tokens: 60, temperature: 0, ...effort,
+          messages: [{ role: 'system', content: PHOTO_POLICY },
+            { role: 'user', content: [{ type: 'text', text: 'Clasifica esta foto.' }, { type: 'image_url', image_url: { url: photos.get(photo).url } }] }],
+        })).json()));
+        if (seen !== 'ok') {
+          photos.delete(photo);
+          photo.local = question.local = true;
+          return seen === 'help'
+            ? { role: 'assistant', content: HELP_TEXT, help: true, local: true } : { role: 'assistant', content: PHOTO_TEXT, local: true };
+        }
+        photo.checked = true;
+      }
+      const res = await post(provider, '/chat/completions', { model, messages: history, max_tokens: 1500, ...effort });
       const content = replyText(await res.json());
       if (!content) throw new Error('no devolvió texto.');
       // Se revisan la pregunta y la respuesta antes de mostrar nada.
@@ -689,6 +832,19 @@ function renderFamily() {
     }
     box.append(row);
   }
+  const permissions = [
+    ['voice', 'Permitir que hablen. Su voz se envía a Groq para convertirla en texto; ahí no se puede ocultar lo que digan.'],
+    ['photos', 'Permitir fotos de tareas y dibujos. La foto se envía a la IA, que rechaza las que muestren personas o datos privados. Puede equivocarse.'],
+  ].map(([name, text]) => {
+    const label = el('label', 'check');
+    const input = el('input');
+    input.type = 'checkbox';
+    input.checked = fam[name] === true;
+    input.addEventListener('change', () => { fam[name] = input.checked; save(); render(); });
+    label.append(input, el('span', '', text));
+    return label;
+  });
+  box.append(...permissions);
   const add = el('button', '', 'Agregar otra niña');
   add.addEventListener('click', () => {
     if (!nick.value.trim()) { error.textContent = 'Escriba un apodo.'; return; }
