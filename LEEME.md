@@ -14,14 +14,15 @@ Después cree su contraseña dentro de la app ya instalada y conecte una IA en A
 
 ## Modo familia
 
-1. La persona adulta crea la cuenta de Mistral y conecta su clave en Ajustes.
-2. En la consola de Mistral, menú Privacy, apaga "Anonymous improvement data".
-3. En Ajustes, "Modo familia": crea el código de adulto, pone un apodo, la edad, las palabras privadas y el teléfono de confianza.
+1. La persona adulta crea su cuenta de Groq (gratis) y conecta la clave en Ajustes.
+2. En la consola de Groq, Data Controls, puede activar "Zero Data Retention".
+3. En Ajustes, "Modo familia": crea el código de adulto, pone un apodo, la edad, las palabras privadas y el teléfono de confianza, y autoriza Groq.
 4. La niña personaliza a su compañía: nombre, personaje, color, accesorio, papel y forma de ser.
 
 Para abrir la app se usa la contraseña. El código de adulto protege los ajustes y el borrado de chats: no lo comparta con ellas.
-Solo usa Mistral porque sus condiciones admiten menores con autorización; las otras tres exigen 18 años.
-La app revisa cada respuesta con el filtro de Mistral antes de mostrarla. Si el filtro falla, no muestra nada.
+Usa Groq, cuyo titular debe ser mayor de edad y responde por el uso de menores, o Mistral, que admite menores con autorización pero pide saldo.
+No usa Gemini, que prohíbe apps para menores, ni OpenRouter.
+La app revisa cada respuesta con un segundo modelo antes de mostrarla. Si el filtro falla, no muestra nada.
 
 ## Qué protege
 

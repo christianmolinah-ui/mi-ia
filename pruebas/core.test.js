@@ -74,8 +74,11 @@ test('modo familia: oculta nombres, colegio y dirección', () => {
 
 test('modo familia: solo servicios que admiten menores', () => {
   const all = Object.fromEntries(['groq', 'openrouter', 'gemini', 'mistral'].map((id) => [id, { auto: true, models: ['m'] }]));
-  assert.deepEqual(c.candidates('groq|m', all, true).map((x) => x.provider), ['mistral']);
-  assert.deepEqual(c.candidates('auto', { groq: all.groq }, true), []);
+  assert.deepEqual(c.candidates('groq|m', all, {}).map((x) => x.provider), ['mistral']);
+  assert.deepEqual(c.candidates('auto', { groq: all.groq }, {}), []);
+  const groq = { models: ['openai/gpt-oss-120b', 'qwen/qwen3', 'a', 'openai/gpt-oss-20b'] };
+  assert.deepEqual(c.candidates('auto', { groq }, {}), []); // sin autorización no se usa
+  assert.deepEqual(c.candidates('auto', { groq }, { groq: true }).map((x) => x.model), ['openai/gpt-oss-120b', 'openai/gpt-oss-20b']);
 });
 
 test('señales urgentes', () => {
@@ -94,4 +97,17 @@ test('filtro: bloquea, ofrece ayuda y falla cerrado', () => {
 test('las instrucciones de la compañera no revelan el apodo', () => {
   const p = b.buddyPrompt({ nick: 'Sofi', age: 'peque', buddy: { ...b.newBuddy(), name: 'Luna' } });
   assert.ok(p.includes('Luna') && p.includes('[NOMBRE_1]') && !p.includes('Sofi'));
+});
+
+test('filtro de Groq: acepta solo una clasificación clara', () => {
+  assert.equal(b.classifierVerdict('{"resultado":"ok"}'), 'ok');
+  assert.equal(b.classifierVerdict('```json\n{"resultado": "help"}\n```'), 'help');
+  for (const bad of ['', 'ok', '{"resultado":"quizás"}', '{"resultado":"ok"} pero no', undefined]) assert.throws(() => b.classifierVerdict(bad));
+});
+
+test('lee respuestas en texto o en partes', () => {
+  const j = (content) => ({ choices: [{ message: { content } }] });
+  assert.equal(b.replyText(j(' hola ')), 'hola');
+  assert.equal(b.replyText(j([{ type: 'thinking', thinking: [] }, { type: 'text', text: 'hola' }])), 'hola');
+  assert.equal(b.replyText({}), '');
 });

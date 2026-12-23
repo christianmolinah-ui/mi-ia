@@ -127,7 +127,9 @@ export const PROVIDERS = {
     name: 'Groq',
     base: 'https://api.groq.com/openai/v1',
     keyUrl: 'https://console.groq.com/keys',
-    note: 'Puede conservar datos hasta 30 días. En su consola puede activar "Zero Data Retention" para evitarlo.',
+    note: 'Gratis y no entrena con sus mensajes. Puede conservarlos hasta 30 días si investiga un fallo o abuso; en su consola puede activar "Zero Data Retention" para evitarlo.',
+    minors: 'consent', // Su contrato deja en el titular la responsabilidad por el uso de menores: exige autorización expresa.
+    childModels: /^openai\/gpt-oss-(120b|20b)$/,
     accept: (id) => !/whisper|tts|guard|safeguard|orpheus|embed/i.test(id),
     prefer: [/gpt-oss-120b/, /llama.*70b/, /qwen/],
   },
@@ -152,9 +154,9 @@ export const PROVIDERS = {
     name: 'Mistral',
     base: 'https://api.mistral.ai/v1',
     keyUrl: 'https://console.mistral.ai/api-keys',
-    note: 'Es la que usa el modo familia. En el plan gratuito usa sus mensajes para entrenar, salvo que lo desactive: en su consola abra Privacy y apague "Anonymous improvement data".',
+    note: 'Pide saldo: su modo gratis ya no incluye apps como esta. Además, revise en su consola, menú Privacy, que "Anonymous improvement data" esté apagado.',
     lessPrivate: true,
-    minors: true, // Sus condiciones admiten menores con autorización; las demás exigen 18 años.
+    minors: true, // Sus condiciones admiten menores con autorización de sus padres.
     accept: (id) => /^(mistral-(small|medium|large)|ministral-\d+b)-latest$/.test(id),
     prefer: [/medium/, /large/, /small/],
   },
@@ -169,10 +171,13 @@ export function pickModels(provider, ids) {
 }
 
 // Orden en que se intentan las IA. Automático deja fuera las menos privadas, salvo permiso o que sea la única.
-export function candidates(choice, connected, child = false) {
-  if (child) {
-    return Object.keys(PROVIDERS).filter((id) => PROVIDERS[id].minors && connected[id])
-      .flatMap((provider) => connected[provider].models.slice(0, 3).map((model) => ({ provider, model })));
+// `family` son los ajustes del modo familia, si está activo.
+export function candidates(choice, connected, family = null) {
+  if (family) {
+    return Object.entries(PROVIDERS)
+      .filter(([id, p]) => connected[id] && (p.minors === true || (p.minors === 'consent' && family[id] === true)))
+      .flatMap(([provider, p]) => connected[provider].models
+        .filter((m) => !p.childModels || p.childModels.test(m)).slice(0, 3).map((model) => ({ provider, model })));
   }
   if (choice !== 'auto') {
     const i = choice.indexOf('|');
@@ -192,7 +197,7 @@ export function buildRequest(provider, model, messages, allowCollection) {
 export function explainError(status) {
   if (status === 401 || status === 403) return 'La clave no es válida o no tiene permiso.';
   if (status === 429) return 'Se alcanzó el límite gratuito. Espere un poco o elija otra IA.';
-  if (status === 402) return 'Este modelo pide saldo. Elija otro.';
+  if (status === 402) return 'Este servicio o modelo pide saldo. Use otro.';
   if (status === 404) return 'Este modelo no está disponible con su nivel de privacidad.';
   if (status === 413) return 'El mensaje es demasiado largo para esta IA.';
   if (status >= 500) return 'El servicio está fallando en este momento.';
