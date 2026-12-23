@@ -21,7 +21,7 @@ const AGENTS = {
   traductor: ['Traductor', 'Traduces entre español y otros idiomas conservando el tono. Si no te dicen el idioma, traduce al inglés.'],
   programador: ['Programador', 'Ayudas a programar con soluciones simples y seguras, y explicas cómo probarlas.'],
 };
-const VOICE_PROMPT = ' Están conversando en voz alta: responde en máximo tres frases cortas y naturales, sin listas, símbolos ni emojis.';
+const VOICE_PROMPT = ' Están conversando en voz alta. Habla siempre en español, salvo que te pidan otro idioma. Responde en máximo tres frases cortas y naturales, sin listas, símbolos ni emojis.';
 const BASE_PROMPT = ' Responde en el idioma del usuario. Si no estás seguro de algo, dilo. '
   + 'Las etiquetas entre corchetes como [CORREO_1] son datos ocultos: cópialas tal cual y no pidas el dato real.';
 
@@ -753,12 +753,13 @@ $('talk-face').addEventListener('click', () => {
 document.addEventListener('visibilitychange', () => { if (document.hidden) { endTalk(); stopMic?.abort(); } });
 
 function transcribe(blob, ext) {
-  const options = ['whisper-large-v3-turbo', 'whisper-large-v3'].map((model) => ({ provider: 'groq', model }));
+  // Primero el más preciso.
+  const options = ['whisper-large-v3', 'whisper-large-v3-turbo'].map((model) => ({ provider: 'groq', model }));
   return rotate(options, async ({ provider, model }) => {
     const form = new FormData();
     form.append('file', blob, `voz.${ext}`);
     form.append('model', model);
-    if (kid()) form.append('language', 'es');
+    form.append('language', 'es'); // Sin esto intenta adivinar el idioma y se equivoca con frases cortas.
     const res = await request(provider, '/audio/transcriptions', { method: 'POST', body: form });
     if (!res.ok) throw Object.assign(new Error(explainError(res.status)), { status: res.status });
     return ((await res.json()).text ?? '').trim();
@@ -769,9 +770,14 @@ function transcribe(blob, ext) {
 
 // Solo voces instaladas en el teléfono: así el texto no sale a internet. Se prefieren las latinoamericanas.
 function localVoice() {
-  const voices = (globalThis.speechSynthesis?.getVoices() ?? []).filter((v) => v.localService && v.lang.startsWith('es'));
-  return voices.find((v) => !/^es[-_]ES/.test(v.lang)) ?? voices[0];
+  if (!globalThis.speechSynthesis) return null;
+  const spanish = speechSynthesis.getVoices().filter((v) => /^es\b/i.test(v.lang.replace('_', '-')));
+  const voices = spanish.filter((v) => v.localService);
+  if (voices.length) return voices.find((v) => !/^es[-_]ES/i.test(v.lang)) ?? voices[0];
+  // El iPhone puede tardar en entregar la lista: se pide español y él escoge su voz.
+  return spanish.length ? null : { lang: 'es-MX' };
 }
+globalThis.speechSynthesis?.getVoices(); // Pide la lista desde el inicio.
 
 // Lee en voz alta y termina cuando acaba o cuando alguien la interrumpe.
 async function speak(text) {
@@ -780,7 +786,7 @@ async function speak(text) {
   for (const part of toSpeech(text)) {
     const ok = await new Promise((resolve) => {
       const u = new SpeechSynthesisUtterance(part);
-      u.voice = voice;
+      if (voice.name) u.voice = voice;
       u.lang = voice.lang;
       u.onend = () => resolve(true);
       u.onerror = () => resolve(false);
