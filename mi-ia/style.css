@@ -137,4 +137,3 @@ body[data-color=sol] { --bg: light-dark(#fff3e4, #221a11); --accent: light-dark(
 
 details { color: var(--muted); font-size: .88rem; overflow-wrap: anywhere; }
 summary { cursor: pointer; padding: 10px 0; }
-.part { border-left: 3px solid var(--line); padding-left: 12px; margin-bottom: 16px; color: var(--text); }

@@ -1,6 +1,6 @@
 import {
   PROVIDERS, buildRequest, candidates, deriveKey, explainError, findSensitive, hashCode, isPaused, mask, newSalt,
-  joinMessages, pickModels, readStream, seal, teams, unmask, unseal,
+  pickModels, readStream, rotate, seal, unmask, unseal,
 } from './core.js';
 import {
   AGES, CHECK_POLICY, HELP_TEXT, LOOKS, NO_TEXT, ROLES, STARTERS, VIBES, buddyPrompt, classifierVerdict, drawBuddy,
@@ -173,16 +173,6 @@ function bubble(message, map) {
   if (kid() && message.role === 'assistant') node.append(drawBuddy(kid().buddy));
   node.append(body);
   if (message.help) node.append(...helpButtons());
-  if (message.parts) {
-    const more = el('details');
-    more.append(el('summary', '', 'Ver qué dijo cada IA'));
-    for (const part of message.parts) {
-      const text = el('div', 'part');
-      renderText(text, unmask(part.content, map));
-      more.append(el('h3', '', part.by), text);
-    }
-    node.append(more);
-  }
   if (message.by) {
     const foot = el('footer', '', message.by);
     const copy = el('button', 'link', 'Copiar');
@@ -205,7 +195,7 @@ function bubble(message, map) {
 
 function render() {
   const select = $('model');
-  select.replaceChildren(new Option('Automático', 'auto'), new Option('Varias a la vez', 'team'));
+  select.replaceChildren(new Option('Automático', 'auto'));
   for (const [id, p] of Object.entries(PROVIDERS)) {
     if (!data.providers[id] || isPaused(data.providers[id])) continue;
     const group = el('optgroup');
@@ -295,7 +285,6 @@ function request(provider, path, options = {}, secret = data.providers[provider]
 
 async function answer(chat) {
   if (chat.profile) return kidAnswer(chat);
-  if (data.choice === 'team') return teamAnswer(chat);
   const box = $('messages');
   const options = candidates(data.choice, data.providers);
   if (!options.length) {
@@ -316,35 +305,28 @@ async function answer(chat) {
   abort = new AbortController();
   $('send').textContent = 'Detener';
   let error = '';
+  let detail = [];
   try {
-    for (const { provider, model } of options) {
-      if (isPaused(data.providers[provider])) continue;
-      const label = `${PROVIDERS[provider].name}, ${model}`;
+    await rotate(options, async ({ provider, model }) => {
+      const res = await post(provider, '/chat/completions', buildRequest(provider, model, history, data.collect));
       try {
-        const res = await request(provider, '/chat/completions', {
-          method: 'POST', signal: abort.signal,
-          body: JSON.stringify(buildRequest(provider, model, history, data.collect)),
-        });
-        if (!res.ok) {
-          if (res.status === 402) data.providers[provider].paused = Date.now();
-          error = `${label}: ${explainError(res.status)}`;
-          continue;
-        }
-        reply.by = label;
         for await (const piece of readStream(res.body)) {
           reply.content += piece;
           const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
           renderText(body, unmask(reply.content, chat.map));
           if (atEnd) box.scrollTop = box.scrollHeight;
         }
-        if (reply.content) { error = ''; break; }
-        error = `${label}: no devolvió texto.`;
       } catch (e) {
-        if (abort.signal.aborted) { error = 'Respuesta detenida.'; break; }
-        error = e instanceof TypeError ? `${label}: sin conexión. Revise su internet.` : `${label}: ${e.message}`;
-        if (reply.content) break; // Ya hay texto en pantalla: no se mezcla con otra IA.
+        if (!reply.content || abort.signal.aborted) throw e;
+        error = 'La respuesta quedó incompleta.'; // Ya hay texto en pantalla: no se mezcla con otra IA.
       }
-    }
+      if (!reply.content.trim()) throw new Error('no devolvió texto.');
+      reply.by = `${PROVIDERS[provider].name}, ${model}`;
+    }, { signal: abort.signal, usable: notPaused, onFail: (o, e) => detail.push(failure(o, e)) });
+  } catch {
+    error = abort.signal.aborted ? 'Respuesta detenida.' : 'Ahora mismo ninguna IA gratuita responde.';
+    if (abort.signal.aborted) detail = [];
+    if (reply.content) reply.by = 'Respuesta incompleta';
   } finally {
     abort = null;
     lastUse = Date.now();
@@ -353,97 +335,39 @@ async function answer(chat) {
   if (reply.content) chat.messages.push(reply);
   await save();
   render();
-  if (error) showError(chat, error, !reply.content);
+  if (error) showError(chat, error, reply.content ? [] : detail, !reply.content);
 }
 
-function showError(chat, error, canRetry) {
+const notPaused = ({ provider }) => data.providers[provider] && !isPaused(data.providers[provider]);
+
+// Anota el fallo y aparta el servicio que pida saldo. Solo se muestra si no respondió ninguno.
+function failure({ provider, model }, e) {
+  if (e.status === 402) data.providers[provider].paused = Date.now();
+  return `${PROVIDERS[provider].name}, ${model}: ${e instanceof TypeError ? 'sin conexión.' : e.message}`;
+}
+
+async function post(provider, path, body) {
+  const res = await request(provider, path, { method: 'POST', signal: abort.signal, body: JSON.stringify(body) });
+  if (!res.ok) throw Object.assign(new Error(explainError(res.status)), { status: res.status, retryAfter: Number(res.headers.get('retry-after')) });
+  return res;
+}
+
+function showError(chat, error, detail, canRetry) {
   const box = $('messages');
   const p = el('p', 'error', `${error} `);
+  box.append(p);
   if (canRetry) {
-    const retry = el('button', 'link', 'Reintentar');
-    retry.addEventListener('click', () => { if (!abort) { p.remove(); answer(chat); } });
+    const retry = el('button', 'link', chat.profile ? 'Intentar otra vez' : 'Reintentar');
+    retry.addEventListener('click', () => { if (!abort) { render(); answer(chat); } });
     p.append(retry);
   }
-  box.append(p);
+  if (detail.length) {
+    const more = el('details');
+    more.append(el('summary', '', chat.profile ? 'Para la persona adulta' : 'Ver detalle'),
+      ...[...new Set(detail)].map((t) => el('p', '', t)));
+    box.append(more);
+  }
   box.scrollTop = box.scrollHeight;
-}
-
-// Prueba los modelos de un equipo hasta que uno conteste.
-async function askTeam(team, messages) {
-  let error;
-  for (const { provider, model } of team) {
-    const by = `${PROVIDERS[provider].name}, ${model}`;
-    try {
-      const res = await request(provider, '/chat/completions', {
-        method: 'POST', signal: AbortSignal.any([abort.signal, AbortSignal.timeout(60_000)]),
-        body: JSON.stringify(buildRequest(provider, model, messages, data.collect)),
-      });
-      if (res.status === 402) data.providers[provider].paused = Date.now();
-      if (!res.ok) throw new Error(explainError(res.status));
-      let content = '';
-      for await (const piece of readStream(res.body)) content += piece;
-      if (!content.trim()) throw new Error('no devolvió texto.');
-      return { by, content, team: [{ provider, model }] };
-    } catch (e) {
-      if (abort.signal.aborted) throw e;
-      const why = e.name === 'TimeoutError' ? 'tardó demasiado.' : e instanceof TypeError ? 'sin conexión.' : e.message;
-      error = new Error(`${by}: ${why}`);
-      if (isPaused(data.providers[provider])) break;
-    }
-  }
-  throw error;
-}
-
-async function teamAnswer(chat) {
-  const box = $('messages');
-  const groups = teams(data.providers);
-  if (!groups.length) {
-    showError(chat, 'Ninguna IA gratuita está lista. En Ajustes, conecte una y marque "Usar en Automático y en Varias a la vez".', false);
-    return;
-  }
-  const history = [
-    { role: 'system', content: AGENTS[chat.agent][1] + BASE_PROMPT },
-    ...chat.messages.slice(-20).map(({ role, content }) => ({ role, content })),
-  ];
-  const node = el('article', 'assistant');
-  const body = el('div', 'body', `Preguntando a ${groups.length} IA…`);
-  node.append(body);
-  box.append(node);
-  box.scrollTop = box.scrollHeight;
-
-  abort = new AbortController();
-  $('send').textContent = 'Detener';
-  let reply = null;
-  let errors = [];
-  try {
-    let done = 0;
-    const results = await Promise.allSettled(groups.map((g) => askTeam(g, history).finally(() => {
-      body.textContent = `Terminaron ${++done} de ${groups.length} IA…`;
-    })));
-    const parts = results.filter((r) => r.status === 'fulfilled').map((r) => r.value);
-    errors = results.filter((r) => r.status === 'rejected').map((r) => r.reason.message);
-    if (abort.signal.aborted) errors = ['Respuesta detenida.'];
-    if (parts.length === 1) reply = { role: 'assistant', content: parts[0].content, by: parts[0].by };
-    if (parts.length > 1) {
-      reply = { role: 'assistant', content: parts[0].content, by: parts[0].by, parts: parts.map(({ by, content }) => ({ by, content })) };
-      if (!abort.signal.aborted) {
-        body.textContent = 'Uniendo las respuestas…';
-        try {
-          const joined = await askTeam(parts.flatMap((p) => p.team), joinMessages(history.at(-1).content, parts));
-          reply.content = joined.content;
-          reply.by = `Respuesta unida de ${parts.length} IA`;
-        } catch { errors = ['No se pudieron unir las respuestas. Abajo está lo que dijo cada IA.']; }
-      }
-    }
-  } finally {
-    abort = null;
-    lastUse = Date.now();
-    $('send').textContent = 'Enviar';
-  }
-  if (reply) chat.messages.push(reply);
-  await save();
-  render();
-  if (errors.length) showError(chat, errors.join(' '), !reply);
 }
 
 function dispatch(text, findings) {
@@ -554,35 +478,20 @@ function kidSend(text) {
   if (!urgent) answer(chat);
 }
 
-async function kidPost(provider, path, body) {
-  const send = () => request(provider, path, { method: 'POST', signal: abort.signal, body: JSON.stringify(body) });
-  let res = await send();
-  if (res.status === 429) { // El plan gratuito limita las peticiones por segundo.
-    await new Promise((r) => setTimeout(r, 1500));
-    res = await send();
-  }
-  if (!res.ok) throw Object.assign(new Error(explainError(res.status)), { status: res.status });
-  return res.json();
-}
-
 // Revisa pregunta y respuesta. Si ningún filtro contesta bien, lanza un error y no se muestra nada.
-async function review(provider, question, content) {
+function review(provider, question, content) {
   const models = provider === 'groq'
-    ? ['openai/gpt-oss-safeguard-20b', 'openai/gpt-oss-20b'] : ['mistral-moderation-2603', 'mistral-moderation-latest'];
-  let last;
-  for (const model of models) {
-    try {
-      if (provider !== 'groq') return verdict(await kidPost(provider, '/moderations', { model, input: [question, content] }), 2);
-      return classifierVerdict(replyText(await kidPost(provider, '/chat/completions', {
-        model, max_tokens: 700, temperature: 0,
-        messages: [{ role: 'system', content: CHECK_POLICY }, { role: 'user', content: JSON.stringify({ pregunta: question, respuesta: content }) }],
-      })));
-    } catch (e) {
-      if (abort.signal.aborted) throw e;
-      last = e;
-    }
-  }
-  throw new Error(`filtro: ${last.message}`);
+    ? ['openai/gpt-oss-safeguard-20b', 'openai/gpt-oss-20b', 'openai/gpt-oss-120b'] : ['mistral-moderation-2603', 'mistral-moderation-latest'];
+  return rotate(models.map((model) => ({ provider, model })), async ({ model }) => {
+    if (provider !== 'groq') return verdict(await (await post(provider, '/moderations', { model, input: [question, content] })).json(), 2);
+    const res = await post(provider, '/chat/completions', {
+      model, max_tokens: 700, temperature: 0,
+      messages: [{ role: 'system', content: CHECK_POLICY }, { role: 'user', content: JSON.stringify({ pregunta: question, respuesta: content }) }],
+    });
+    return classifierVerdict(replyText(await res.json()));
+  }, { signal: abort.signal, usable: notPaused, patience: 40_000 }).catch((e) => {
+    throw abort.signal.aborted ? e : new Error('el filtro no respondió.');
+  });
 }
 
 async function kidAnswer(chat) {
@@ -608,35 +517,25 @@ async function kidAnswer(chat) {
   abort = new AbortController();
   $('send').textContent = 'Parar';
   let reply = null;
-  let stopped = false;
-  let busy = false;
   const problems = [];
-  const skip = new Set();
-  for (const { provider, model } of options) {
-    if (skip.has(provider)) continue;
-    try {
-      const json = await kidPost(provider, '/chat/completions', {
-        model, messages: history, max_tokens: 1500, ...(provider === 'groq' && { reasoning_effort: 'low' }),
+  let stopped = false;
+  try {
+    reply = await rotate(options, async ({ provider, model }) => {
+      const res = await post(provider, '/chat/completions', {
+        model, messages: history, max_tokens: 1500, ...(model.includes('gpt-oss') && { reasoning_effort: 'low' }),
       });
-      const content = replyText(json);
+      const content = replyText(await res.json());
       if (!content) throw new Error('no devolvió texto.');
       // Se revisan la pregunta y la respuesta antes de mostrar nada.
       const check = await review(provider, question.content, content);
-      if (check === 'ok') reply = { role: 'assistant', content, by: 'Respuesta revisada' };
-      else {
-        question.local = true; // No vuelve a enviarse como contexto.
-        reply = check === 'help'
-          ? { role: 'assistant', content: HELP_TEXT, help: true, local: true }
-          : { role: 'assistant', content: NO_TEXT, local: true };
-      }
-      break;
-    } catch (e) {
-      if (abort.signal.aborted) { stopped = true; break; }
-      busy ||= e.status === 429;
-      if (e.status === 402) data.providers[provider].paused = Date.now();
-      if ([401, 402, 403].includes(e.status)) skip.add(provider); // Falla la cuenta, no el modelo.
-      problems.push(`${PROVIDERS[provider].name}, ${model}: ${e instanceof TypeError ? 'sin conexión.' : e.message}`);
-    }
+      if (check === 'ok') return { role: 'assistant', content, by: 'Respuesta revisada' };
+      question.local = true; // No vuelve a enviarse como contexto.
+      return check === 'help'
+        ? { role: 'assistant', content: HELP_TEXT, help: true, local: true }
+        : { role: 'assistant', content: NO_TEXT, local: true };
+    }, { signal: abort.signal, usable: notPaused, onFail: (o, e) => problems.push(failure(o, e)) });
+  } catch {
+    stopped = abort.signal.aborted;
   }
   abort = null;
   lastUse = Date.now();
@@ -644,19 +543,7 @@ async function kidAnswer(chat) {
   if (reply) chat.messages.push(reply);
   await save();
   render();
-  if (!reply) {
-    const p = el('p', 'error', stopped ? 'Listo, paré. ' : busy ? 'Necesito descansar un minuto. ' : 'No pude responder ahora. ');
-    const retry = el('button', 'link', 'Intentar otra vez');
-    retry.addEventListener('click', () => { if (!abort) { render(); answer(chat); } });
-    p.append(retry);
-    box.append(p);
-    if (problems.length) {
-      const more = el('details');
-      more.append(el('summary', '', 'Para la persona adulta'), ...problems.map((t) => el('p', '', t)));
-      box.append(more);
-    }
-    box.scrollTop = box.scrollHeight;
-  }
+  if (!reply) showError(chat, stopped ? 'Listo, paré.' : 'Ahora no pude responder.', stopped ? [] : problems, true);
 }
 
 function picker(options, value, onPick) {
@@ -863,7 +750,7 @@ function providerCard(id) {
     auto.type = 'checkbox';
     auto.checked = saved.auto;
     auto.addEventListener('change', () => { saved.auto = auto.checked; save(); });
-    label.append(auto, el('span', '', 'Usar en Automático y en Varias a la vez'));
+    label.append(auto, el('span', '', 'Usar cuando otra llegue a su límite (modo Automático)'));
     const off = el('button', '', 'Desconectar');
     off.addEventListener('click', () => { delete data.providers[id]; save(); render(); renderProviders(); renderFamily(); });
     card.append(label);

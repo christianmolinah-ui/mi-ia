@@ -101,7 +101,7 @@ export function classifierVerdict(text) {
 export function replyText(json) {
   const content = json?.choices?.[0]?.message?.content;
   if (Array.isArray(content)) return content.filter((c) => c.type === 'text').map((c) => c.text).join('').trim();
-  return typeof content === 'string' ? content.trim() : '';
+  return typeof content === 'string' ? content.replace(/^\s*<think>[\s\S]*?<\/think>/, '').trim() : '';
 }
 
 // ---------- Dibujo ----------

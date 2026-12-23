@@ -78,7 +78,7 @@ test('modo familia: solo servicios que admiten menores', () => {
   assert.deepEqual(c.candidates('auto', { groq: all.groq }, {}), []);
   const groq = { models: ['openai/gpt-oss-120b', 'qwen/qwen3', 'a', 'openai/gpt-oss-20b'] };
   assert.deepEqual(c.candidates('auto', { groq }, {}), []); // sin autorización no se usa
-  assert.deepEqual(c.candidates('auto', { groq }, { groq: true }).map((x) => x.model), ['openai/gpt-oss-120b', 'openai/gpt-oss-20b']);
+  assert.deepEqual(c.candidates('auto', { groq }, { groq: true }).map((x) => x.model), ['openai/gpt-oss-120b', 'qwen/qwen3', 'openai/gpt-oss-20b']);
 });
 
 test('señales urgentes', () => {
@@ -123,11 +123,38 @@ test('la IA que pide saldo queda fuera un día', () => {
   assert.deepEqual(names({ groq: m({ paused }), gemini: m({ auto: false }) }), []);
 });
 
-test('varias a la vez: un equipo por servicio y respeta permisos y pausas', () => {
-  const p = (models, extra) => ({ auto: true, models, ...extra });
-  const names = (x) => c.teams(x).map((g) => g[0].provider);
-  assert.deepEqual(names({ groq: p(['a', 'b']), openrouter: p(['c']), gemini: p(['d'], { auto: false }) }), ['groq', 'openrouter']);
-  assert.deepEqual(names({ groq: p(['a']), openrouter: p(['c'], { paused: Date.now() }), gemini: p(['d']) }), ['groq', 'gemini']);
-  assert.deepEqual(c.teams({ groq: p(['a', 'b']) }), [[{ provider: 'groq', model: 'a' }], [{ provider: 'groq', model: 'b' }]]);
-  assert.deepEqual(c.teams({}), []);
+test('rotación: pasa a la siguiente y deja descansar a la agotada', async () => {
+  const o = (model) => ({ provider: 'r', model });
+  const calls = [];
+  const go = async ({ model }) => {
+    calls.push(model);
+    if (model === 'uno') throw Object.assign(new Error('límite'), { status: 429 });
+    return model;
+  };
+  assert.equal(await c.rotate([o('uno'), o('dos')], go), 'dos');
+  assert.equal(await c.rotate([o('uno'), o('dos')], go), 'dos');
+  assert.deepEqual(calls, ['uno', 'dos', 'dos']); // no insiste con la agotada
+});
+
+test('rotación: espera en silencio, se rinde y se puede detener', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1e12 });
+  const tick = async (ms) => { for (let i = 0; i < ms; i += 1000) { t.mock.timers.tick(1000); await new Promise((r) => setImmediate(r)); } };
+  let n = 0;
+  const later = c.rotate([{ provider: 's', model: 'x' }], async () => { if (n++ < 2) throw Object.assign(new Error(), { status: 429 }); return 'bien'; });
+  await tick(30_000);
+  assert.equal(await later, 'bien');
+  const never = assert.rejects(c.rotate([{ provider: 's', model: 'y' }], async () => { throw Object.assign(new Error(), { status: 401 }); }));
+  await tick(2000);
+  await never;
+  const stop = new AbortController();
+  const halted = assert.rejects(c.rotate([{ provider: 's', model: 'z' }], async () => { throw new Error('caída'); }, { signal: stop.signal }));
+  await tick(2000);
+  stop.abort();
+  await halted;
+  await assert.rejects(c.rotate([], async () => 1));
+});
+
+test('si eligió una IA y no responde, siguen las demás', () => {
+  const p = (models) => ({ auto: true, models });
+  assert.deepEqual(c.candidates('openrouter|b', { groq: p(['a']), openrouter: p(['b', 'd']) }).map((x) => x.model), ['b', 'a', 'd']);
 });

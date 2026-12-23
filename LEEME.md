@@ -17,10 +17,11 @@ Después cree su contraseña dentro de la app ya instalada y conecte una IA en A
 Si una IA pide saldo, la app la pone en pausa y sigue con las demás. La prueba otra vez al día siguiente, o antes con "Volver a probar" en Ajustes.
 La app no puede ver su facturación: si carga saldo o registra una tarjeta en un servicio, el uso puede costarle.
 
-## Varias a la vez
+## Cambio automático
 
-En la lista de arriba, "Varias a la vez" pregunta al mismo tiempo a cada IA conectada y une las respuestas en una. Gasta más del límite gratuito que Automático.
-Gemini solo participa si usted marca su casilla en Ajustes. No está disponible en el modo niñas.
+La app usa una IA gratuita y, cuando llega a su límite, pasa sola a la siguiente sin avisar. Si todas descansan, espera hasta minuto y medio.
+Solo muestra un mensaje si ninguna respondió. Mientras más IA gratuitas conecte, menos pasará.
+Gemini solo participa si usted marca su casilla en Ajustes. El modo niñas rota entre los modelos de Groq.
 
 ## Modo familia
 
