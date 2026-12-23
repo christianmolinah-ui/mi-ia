@@ -285,6 +285,14 @@ function bubble(message, map) {
   return node;
 }
 
+// Deja arriba el comienzo del mensaje, para leerlo de corrido. Si es corto, se ve completo.
+function showStart(node) {
+  const box = $('messages');
+  box.scrollTop += node.getBoundingClientRect().top - box.getBoundingClientRect().top - 12;
+}
+
+let shown = ''; // Conversación y cantidad de mensajes en pantalla
+
 function render() {
   const select = $('model');
   select.replaceChildren(new Option('Automático', 'auto'));
@@ -310,8 +318,11 @@ function render() {
   $('photo').hidden = Boolean(child) && !data.family.photos;
 
   const box = $('messages');
-  box.replaceChildren();
   const chat = current();
+  const now = chat ? `${chat.id}:${chat.messages.length}` : '';
+  const place = now === shown ? box.scrollTop : null;
+  shown = now;
+  box.replaceChildren();
   if (child && !chat?.messages.length) {
     box.append(kidWelcome(child));
   } else if (!chat?.messages.length) {
@@ -321,7 +332,9 @@ function render() {
     box.append(empty);
   } else {
     box.append(...chat.messages.map((m) => bubble(m, chat.map)));
-    box.scrollTop = box.scrollHeight;
+    if (place !== null) box.scrollTop = place;
+    else if (chat.messages.at(-1).role === 'assistant') showStart(box.lastElementChild);
+    else box.scrollTop = box.scrollHeight;
   }
 }
 
@@ -392,7 +405,10 @@ async function answer(chat) {
   const body = el('div', 'body', 'Pensando…');
   node.append(body);
   box.append(node);
-  box.scrollTop = box.scrollHeight;
+  showStart(node);
+  let place = box.scrollTop;
+  let moved = false; // La persona movió la pantalla: no se le vuelve a mover.
+  const checkMoved = () => { moved ||= Math.abs(box.scrollTop - Math.min(place, box.scrollHeight - box.clientHeight)) > 4; };
 
   abort = new AbortController();
   $('send').textContent = 'Detener';
@@ -404,9 +420,9 @@ async function answer(chat) {
       try {
         for await (const piece of readStream(res.body)) {
           reply.content += piece;
-          const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+          checkMoved();
           renderText(body, unmask(reply.content, chat.map));
-          if (atEnd) box.scrollTop = box.scrollHeight;
+          if (!moved) { showStart(node); place = box.scrollTop; }
         }
       } catch (e) {
         if (!reply.content || abort.signal.aborted) throw e;
@@ -426,7 +442,10 @@ async function answer(chat) {
   }
   if (reply.content) chat.messages.push(reply);
   await save();
+  checkMoved();
+  place = box.scrollTop;
   render();
+  if (moved) box.scrollTop = place;
   if (error) showError(chat, error, reply.content ? [] : detail, !reply.content);
 }
 
@@ -459,7 +478,7 @@ function showError(chat, error, detail, canRetry) {
       ...[...new Set(detail)].map((t) => el('p', '', t)));
     box.append(more);
   }
-  box.scrollTop = box.scrollHeight;
+  if (canRetry) box.scrollTop = box.scrollHeight; // Con respuesta a medias, se queda donde se está leyendo.
 }
 
 function dispatch(text, findings) {
@@ -671,6 +690,7 @@ function talkState(mode, status, text = '') {
   $('talk').dataset.mode = mode;
   $('talk-status').textContent = status;
   $('talk-text').textContent = text;
+  $('talk-text').scrollTop = 0;
 }
 
 $('talk-open').addEventListener('click', async () => {
