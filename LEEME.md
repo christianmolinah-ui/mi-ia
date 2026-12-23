@@ -12,6 +12,11 @@ Dirección: https://christianmolinah-ui.github.io/mi-ia/
 
 Después cree su contraseña dentro de la app ya instalada y conecte una IA en Ajustes.
 
+## Solo mientras sea gratis
+
+Si una IA pide saldo, la app la pone en pausa y sigue con las demás. La prueba otra vez al día siguiente, o antes con "Volver a probar" en Ajustes.
+La app no puede ver su facturación: si carga saldo o registra una tarjeta en un servicio, el uso puede costarle.
+
 ## Modo familia
 
 1. La persona adulta crea su cuenta de Groq (gratis) y conecta la clave en Ajustes.

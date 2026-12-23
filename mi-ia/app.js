@@ -1,5 +1,5 @@
 import {
-  PROVIDERS, buildRequest, candidates, deriveKey, explainError, findSensitive, hashCode, mask, newSalt,
+  PROVIDERS, buildRequest, candidates, deriveKey, explainError, findSensitive, hashCode, isPaused, mask, newSalt,
   pickModels, readStream, seal, unmask, unseal,
 } from './core.js';
 import {
@@ -195,7 +195,7 @@ function render() {
   const select = $('model');
   select.replaceChildren(new Option('Automático', 'auto'));
   for (const [id, p] of Object.entries(PROVIDERS)) {
-    if (!data.providers[id]) continue;
+    if (!data.providers[id] || isPaused(data.providers[id])) continue;
     const group = el('optgroup');
     group.label = p.lessPrivate ? `${p.name} (menos privado)` : p.name;
     for (const m of data.providers[id].models) group.append(new Option(m, `${id}|${m}`));
@@ -286,7 +286,7 @@ async function answer(chat) {
   const box = $('messages');
   const options = candidates(data.choice, data.providers);
   if (!options.length) {
-    box.append(el('p', 'error', 'Ninguna IA está lista. Conecte una en Ajustes o elíjala en la lista de arriba.'));
+    box.append(el('p', 'error', 'Ninguna IA gratuita está lista. Conecte otra en Ajustes o elíjala en la lista de arriba.'));
     return;
   }
   const history = [
@@ -305,13 +305,18 @@ async function answer(chat) {
   let error = '';
   try {
     for (const { provider, model } of options) {
+      if (isPaused(data.providers[provider])) continue;
       const label = `${PROVIDERS[provider].name}, ${model}`;
       try {
         const res = await request(provider, '/chat/completions', {
           method: 'POST', signal: abort.signal,
           body: JSON.stringify(buildRequest(provider, model, history, data.collect)),
         });
-        if (!res.ok) { error = `${label}: ${explainError(res.status)}`; continue; }
+        if (!res.ok) {
+          if (res.status === 402) data.providers[provider].paused = Date.now();
+          error = `${label}: ${explainError(res.status)}`;
+          continue;
+        }
         reply.by = label;
         for await (const piece of readStream(res.body)) {
           reply.content += piece;
@@ -491,7 +496,7 @@ async function kidAnswer(chat) {
   const box = $('messages');
   const options = candidates('auto', data.providers, data.family);
   if (!options.length) {
-    box.append(el('p', 'error', 'Todavía no puedo responder. Pide a una persona adulta que conecte y autorice una IA en Ajustes.'));
+    box.append(el('p', 'error', 'Todavía no puedo responder. Pide a una persona adulta que conecte y autorice una IA gratuita en Ajustes.'));
     return;
   }
   const clean = (t) => mask(t, findSensitive(t, privateWords(child)), chat.map);
@@ -534,6 +539,7 @@ async function kidAnswer(chat) {
     } catch (e) {
       if (abort.signal.aborted) { stopped = true; break; }
       busy ||= e.status === 429;
+      if (e.status === 402) data.providers[provider].paused = Date.now();
       if ([401, 402, 403].includes(e.status)) skip.add(provider); // Falla la cuenta, no el modelo.
       problems.push(`${PROVIDERS[provider].name}, ${model}: ${e instanceof TypeError ? 'sin conexión.' : e.message}`);
     }
@@ -745,7 +751,7 @@ function providerCard(id) {
   const p = PROVIDERS[id];
   const saved = data.providers[id];
   const card = el('section', 'card');
-  card.append(el('h3', '', saved ? `${p.name}: conectado` : p.name), el('p', p.lessPrivate ? 'warn' : '', p.note));
+  card.append(el('h3', '', !saved ? p.name : `${p.name}: ${isPaused(saved) ? 'en pausa, pide saldo' : 'conectado'}`), el('p', p.lessPrivate ? 'warn' : '', p.note));
 
   if (saved) {
     const label = el('label', 'check');
@@ -756,7 +762,13 @@ function providerCard(id) {
     label.append(auto, el('span', '', 'Usar en modo Automático'));
     const off = el('button', '', 'Desconectar');
     off.addEventListener('click', () => { delete data.providers[id]; save(); render(); renderProviders(); renderFamily(); });
-    card.append(label, off);
+    card.append(label);
+    if (isPaused(saved)) {
+      const again = el('button', '', 'Volver a probar');
+      again.addEventListener('click', () => { delete saved.paused; save(); render(); renderProviders(); });
+      card.append(el('p', 'warn', 'La app no la usa por ahora. Volverá a probarla sola en un día.'), again, ' ');
+    }
+    card.append(off);
     return card;
   }
 

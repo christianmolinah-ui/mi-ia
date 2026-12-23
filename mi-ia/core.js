@@ -170,12 +170,16 @@ export function pickModels(provider, ids) {
     .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
 }
 
+// La IA que pide saldo queda fuera un día y luego se vuelve a probar, por si es gratis otra vez o se recargó.
+const PAUSE = 24 * 3600_000;
+export const isPaused = (saved, now = Date.now()) => Boolean(saved.paused) && now - saved.paused < PAUSE;
+
 // Orden en que se intentan las IA. Automático deja fuera las menos privadas, salvo permiso o que sea la única.
 // `family` son los ajustes del modo familia, si está activo.
 export function candidates(choice, connected, family = null) {
   if (family) {
     return Object.entries(PROVIDERS)
-      .filter(([id, p]) => connected[id] && (p.minors === true || (p.minors === 'consent' && family[id] === true)))
+      .filter(([id, p]) => connected[id] && !isPaused(connected[id]) && (p.minors === true || (p.minors === 'consent' && family[id] === true)))
       .flatMap(([provider, p]) => connected[provider].models
         .filter((m) => !p.childModels || p.childModels.test(m)).slice(0, 3).map((model) => ({ provider, model })));
   }
@@ -185,7 +189,7 @@ export function candidates(choice, connected, family = null) {
   }
   const ids = Object.keys(PROVIDERS).filter((id) => connected[id]);
   const usable = ids.length === 1 ? ids : ids.filter((id) => connected[id].auto);
-  return usable.flatMap((provider) => connected[provider].models.slice(0, 3).map((model) => ({ provider, model })));
+  return usable.filter((id) => !isPaused(connected[id])).flatMap((provider) => connected[provider].models.slice(0, 3).map((model) => ({ provider, model })));
 }
 
 export function buildRequest(provider, model, messages, allowCollection) {

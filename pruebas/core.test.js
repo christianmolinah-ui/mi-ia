@@ -111,3 +111,14 @@ test('lee respuestas en texto o en partes', () => {
   assert.equal(b.replyText(j([{ type: 'thinking', thinking: [] }, { type: 'text', text: 'hola' }])), 'hola');
   assert.equal(b.replyText({}), '');
 });
+
+test('la IA que pide saldo queda fuera un día', () => {
+  const paused = Date.now();
+  const m = (extra) => ({ auto: true, models: ['openai/gpt-oss-120b'], ...extra });
+  const names = (x, fam) => c.candidates('auto', x, fam).map((y) => y.provider);
+  assert.deepEqual(names({ groq: m(), mistral: m({ paused }) }), ['groq']);
+  assert.deepEqual(names({ groq: m({ paused }), mistral: m() }, { groq: true }), ['mistral']);
+  assert.deepEqual(names({ groq: m({ paused: paused - 25 * 3600_000 }) }), ['groq']);
+  // Que las demás estén en pausa no autoriza a usar Gemini.
+  assert.deepEqual(names({ groq: m({ paused }), gemini: m({ auto: false }) }), []);
+});
