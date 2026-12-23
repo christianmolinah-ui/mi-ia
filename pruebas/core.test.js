@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as c from '../mi-ia/core.js';
+import * as b from '../mi-ia/buddy.js';
 
 const types = (t) => c.findSensitive(t).map((f) => f.type);
 
@@ -57,4 +58,40 @@ test('lee respuestas partidas en trozos', async () => {
   let out = '';
   for await (const p of c.readStream(body)) out += p;
   assert.equal(out, 'año');
+});
+
+test('modo familia: oculta nombres, colegio y dirección', () => {
+  const words = [{ type: 'PRIVADO', value: 'Colegio San José' }, { type: 'NOMBRE', value: 'Sofi' }];
+  const map = { '[NOMBRE_1]': 'Sofi' };
+  const hide = (t) => c.mask(t, c.findSensitive(t, words), map);
+  assert.equal(hide('Soy Sofi del colegio san jose'), 'Soy [NOMBRE_1] del [PRIVADO_1]');
+  assert.equal(hide('la sofisticada'), 'la sofisticada');
+  assert.equal(hide('vivo en Villa Luz, cerca'), 'vivo en [LUGAR_1], cerca');
+  assert.match(hide('es la calle 45 # 12-30'), /^es la \[LUGAR_\d\]$/);
+  assert.deepEqual(c.findSensitive('vivo en Villa Luz'), []); // fuera del modo familia no aplica
+  assert.doesNotThrow(() => c.findSensitive('x', [{ type: 'PRIVADO', value: 'a-b (c) [d] $ / \\' }]));
+});
+
+test('modo familia: solo servicios que admiten menores', () => {
+  const all = Object.fromEntries(['groq', 'openrouter', 'gemini', 'mistral'].map((id) => [id, { auto: true, models: ['m'] }]));
+  assert.deepEqual(c.candidates('groq|m', all, true).map((x) => x.provider), ['mistral']);
+  assert.deepEqual(c.candidates('auto', { groq: all.groq }, true), []);
+});
+
+test('señales urgentes', () => {
+  for (const t of ['me quiero morir', 'un señor me toca', 'mi tío me tocó', 'mi papá me pega', 'me pidió fotos sin ropa', 'quiero hacerme daño']) assert.ok(b.isUrgent(t), t);
+  for (const t of ['quiero cortarme el pelo', 'hoy me toca hacer la tarea', 'cuéntame un chiste', 'me toca el turno', 'me pegaron un sticker']) assert.ok(!b.isUrgent(t), t);
+});
+
+test('filtro: bloquea, ofrece ayuda y falla cerrado', () => {
+  const r = (...cats) => ({ results: cats.map((categories) => ({ categories })) });
+  assert.equal(b.verdict(r({ sexual: false, pii: true }, { sexual: false }), 2), 'ok');
+  assert.equal(b.verdict(r({ sexual: false }, { sexual: true }), 2), 'no');
+  assert.equal(b.verdict(r({ sexual: true, selfharm: true }, { sexual: false }), 2), 'help');
+  for (const bad of [null, {}, r({ sexual: false }), { results: [{}, {}] }]) assert.throws(() => b.verdict(bad, 2));
+});
+
+test('las instrucciones de la compañera no revelan el apodo', () => {
+  const p = b.buddyPrompt({ nick: 'Sofi', age: 'peque', buddy: { ...b.newBuddy(), name: 'Luna' } });
+  assert.ok(p.includes('Luna') && p.includes('[NOMBRE_1]') && !p.includes('Sofi'));
 });

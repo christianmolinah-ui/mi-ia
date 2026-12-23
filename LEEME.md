@@ -1,33 +1,47 @@
 # Mi IA
 
-App propia de chat para Android y iPhone que se conecta a IA gratuitas (Groq, OpenRouter y Google Gemini).
+App propia de chat para Android y iPhone que se conecta a IA gratuitas (Groq, OpenRouter, Google Gemini y Mistral).
 La app es la carpeta `mi-ia`. No usa librerías, anuncios, rastreadores ni servidores intermedios.
 
-## Instalar en el celular
+Dirección: https://christianmolinah-ui.github.io/mi-ia/
 
-La carpeta debe estar publicada en una dirección `https://` (por ejemplo, GitHub Pages).
+## Instalar en el celular
 
 - **Android:** abra la dirección en Chrome, menú ⋮, "Agregar a la pantalla principal" o "Instalar app".
 - **iPhone:** abra la dirección en Safari, botón Compartir, "Agregar a inicio".
 
 Después cree su contraseña dentro de la app ya instalada y conecte una IA en Ajustes.
 
+## Modo familia
+
+1. La persona adulta crea la cuenta de Mistral y conecta su clave en Ajustes.
+2. En la consola de Mistral, menú Privacy, apaga "Anonymous improvement data".
+3. En Ajustes, "Modo familia": crea el código de adulto, pone un apodo, la edad, las palabras privadas y el teléfono de confianza.
+4. La niña personaliza a su compañía: nombre, personaje, color, accesorio, papel y forma de ser.
+
+Para abrir la app se usa la contraseña. El código de adulto protege los ajustes y el borrado de chats: no lo comparta con ellas.
+Solo usa Mistral porque sus condiciones admiten menores con autorización; las otras tres exigen 18 años.
+La app revisa cada respuesta con el filtro de Mistral antes de mostrarla. Si el filtro falla, no muestra nada.
+
 ## Qué protege
 
 - Claves y conversaciones se guardan cifradas en el teléfono. Si olvida la contraseña, no se recuperan.
-- Avisa y oculta correos, teléfonos, documentos, tarjetas, cuentas y contraseñas que reconoce antes de enviar.
-- Se bloquea tras 5 minutos sin uso.
-- Solo puede conectarse a su propia dirección y a las tres IA.
+- Reconoce y oculta correos, teléfonos, documentos, tarjetas, cuentas y contraseñas antes de enviar.
+- Se bloquea tras 5 minutos sin uso (30 en modo familia).
+- Solo puede conectarse a su propia dirección y a las cuatro IA.
 
 ## Qué no protege
 
-- No reconoce nombres, direcciones, datos médicos ni secretos de trabajo: no los escriba.
+- Fuera del modo familia no reconoce nombres, direcciones, datos médicos ni secretos de trabajo: no los escriba.
+- Ningún filtro es perfecto, tampoco el del modo familia: acompañe a las niñas y lea sus chats con ellas.
 - La IA sí recibe el resto del mensaje, y cada servicio aplica sus propias reglas.
 - Un teléfono con virus puede ver lo que usted escribe en cualquier app.
 
-## Probar en el computador
+## Probar y publicar cambios
 
     node --test pruebas/core.test.js
     node pruebas/servidor.mjs
 
-Luego abra http://localhost:4173
+Para publicar, suba `main` y luego la carpeta de la app:
+
+    git subtree push --prefix=mi-ia origin gh-pages

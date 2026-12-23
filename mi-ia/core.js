@@ -30,9 +30,25 @@ const RULES = [
   },
 ];
 
-export function findSensitive(text) {
+// Reglas extra para menores: dónde viven y dónde estudian.
+const CHILD_RULES = [
+  { type: 'LUGAR', group: 1, re: /(?:vivo (?:en|por)|mi (?:direcci[oó]n|casa) (?:es|queda en)|mi (?:colegio|escuela) (?:es|se llama|queda en)|estudio en)\s+([^.,;!?\n]+)/giu },
+  { type: 'LUGAR', re: /(?<!\p{L})(?:calle|carrera|cra|avenida|av|diagonal|transversal|manzana)\.?\s*\d+[^,;!?\n]{0,25}/giu },
+];
+
+// Reconoce una palabra privada con o sin tildes y mayúsculas.
+const FOLD = { a: '[aáà]', e: '[eéè]', i: '[iíì]', o: '[oóò]', u: '[uúüù]', n: '[nñ]' };
+function wordRule({ type, value }) {
+  const source = [...value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()]
+    .map((c) => FOLD[c] ?? c.replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&')).join('');
+  return { type, re: new RegExp(`(?<![\\p{L}\\d])${source}(?![\\p{L}\\d])`, 'giu') };
+}
+
+// `words` (modo familia) son las palabras privadas que define la persona adulta.
+export function findSensitive(text, words) {
   const found = [];
-  for (const { type, re, group, ok } of RULES) {
+  const rules = words ? [...words.filter((w) => w.value.trim()).map(wordRule), ...RULES, ...CHILD_RULES] : RULES;
+  for (const { type, re, group, ok } of rules) {
     for (const m of text.matchAll(re)) {
       const value = m[group ?? 0];
       const start = group ? m.index + m[0].length - value.length : m.index;
@@ -78,6 +94,11 @@ const b64 = (bytes) => {
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 export const newSalt = () => b64(crypto.getRandomValues(new Uint8Array(16)));
+
+export async function hashCode(code, salt) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(code), 'PBKDF2', false, ['deriveBits']);
+  return b64(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: unb64(salt), iterations: ITERATIONS }, base, 256));
+}
 
 export async function deriveKey(pass, salt) {
   const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
@@ -127,6 +148,16 @@ export const PROVIDERS = {
     accept: (id) => /gemini.*flash/.test(id) && !/image|tts|live|audio|embed/.test(id),
     prefer: [/gemini-flash-latest/, /flash(?!-lite)/],
   },
+  mistral: {
+    name: 'Mistral',
+    base: 'https://api.mistral.ai/v1',
+    keyUrl: 'https://console.mistral.ai/api-keys',
+    note: 'Es la que usa el modo familia. En el plan gratuito usa sus mensajes para entrenar, salvo que lo desactive: en su consola abra Privacy y apague "Anonymous improvement data".',
+    lessPrivate: true,
+    minors: true, // Sus condiciones admiten menores con autorización; las demás exigen 18 años.
+    accept: (id) => /^(mistral-(small|medium|large)|ministral-\d+b)-latest$/.test(id),
+    prefer: [/medium/, /large/, /small/],
+  },
 };
 
 export function pickModels(provider, ids) {
@@ -138,7 +169,11 @@ export function pickModels(provider, ids) {
 }
 
 // Orden en que se intentan las IA. Automático deja fuera las menos privadas, salvo permiso o que sea la única.
-export function candidates(choice, connected) {
+export function candidates(choice, connected, child = false) {
+  if (child) {
+    return Object.keys(PROVIDERS).filter((id) => PROVIDERS[id].minors && connected[id])
+      .flatMap((provider) => connected[provider].models.slice(0, 3).map((model) => ({ provider, model })));
+  }
   if (choice !== 'auto') {
     const i = choice.indexOf('|');
     return [{ provider: choice.slice(0, i), model: choice.slice(i + 1) }];
