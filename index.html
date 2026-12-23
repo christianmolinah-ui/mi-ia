@@ -23,8 +23,10 @@
     <img src="icon-192.png" alt="" width="72" height="72">
     <h1 id="lock-title">Mi IA</h1>
     <p id="lock-text"></p>
+    <button type="button" class="primary" id="lock-face" hidden>Entrar con Face ID o huella</button>
+    <input class="offscreen" type="text" name="username" autocomplete="username" value="Mi IA" tabindex="-1" aria-hidden="true" readonly>
     <label for="pass">Contraseña</label>
-    <input id="pass" type="password" autocomplete="current-password" required>
+    <input id="pass" name="password" type="password" autocomplete="current-password" required>
     <div id="pass2-wrap">
       <label for="pass2">Repita la contraseña</label>
       <input id="pass2" type="password" autocomplete="new-password">
@@ -45,11 +47,12 @@
   <div id="messages" aria-live="polite"></div>
   <form id="composer">
     <textarea id="input" rows="1" placeholder="Escriba su pregunta" aria-label="Escriba su pregunta"></textarea>
+    <p id="tool-note" role="status"></p>
     <div class="tools">
       <button type="button" id="mic" class="icon" aria-label="Hablar">🎤</button>
       <button type="button" id="photo" class="icon" aria-label="Agregar foto">📷</button>
       <input type="file" id="photo-file" accept="image/*" hidden>
-      <span id="tool-note" role="status"></span>
+      <button type="button" id="talk-open">Conversar</button>
       <button id="send" class="primary">Enviar</button>
     </div>
   </form>
@@ -70,10 +73,13 @@
 <dialog id="settings">
   <h2>Ajustes</h2>
   <p>Conecte al menos una IA. Cada clave se crea gratis en su página oficial y se guarda cifrada en este teléfono. No registre tarjeta de pago y no tendrá cobros.</p>
+  <label for="my-name">Su nombre</label>
+  <input id="my-name" maxlength="20" autocomplete="off" placeholder="Cómo quiere que le salude la app">
   <div id="providers"></div>
   <section id="family" class="card"></section>
   <label class="check"><input type="checkbox" id="collect"> <span>En OpenRouter, permitir IA que guardan o usan mis mensajes. Habrá más modelos, con menos privacidad.</span></label>
   <div class="stack">
+    <button id="face-set" hidden></button>
     <button id="lock-now">Bloquear ahora</button>
     <button id="wipe" class="danger">Borrar todo</button>
     <button class="close">Cerrar</button>
@@ -99,6 +105,28 @@
   <label for="buddy-likes">¿Qué te gusta?</label>
   <input id="buddy-likes" maxlength="100" autocomplete="off" placeholder="Dibujar, los gatos, el fútbol">
   <div class="stack"><button class="primary" id="buddy-save">Guardar</button></div>
+</dialog>
+
+<dialog id="who-is">
+  <h2>¿Quién eres?</h2>
+  <div id="who-list"></div>
+</dialog>
+
+<dialog id="face">
+  <h2>¿Entrar con Face ID o huella?</h2>
+  <p>La próxima vez no tendrá que escribir la contraseña. Guárdela igual: la necesitará si esto falla.</p>
+  <p id="face-error" class="error" role="alert"></p>
+  <div class="stack">
+    <button class="primary" id="face-yes">Activar</button>
+    <button class="close">Ahora no</button>
+  </div>
+</dialog>
+
+<dialog id="talk">
+  <button type="button" id="talk-face" aria-label="Tocar para hablar"></button>
+  <p id="talk-status" role="status"></p>
+  <p id="talk-text"></p>
+  <button type="button" class="primary" id="talk-end">Terminar</button>
 </dialog>
 
 <dialog id="photo-edit">

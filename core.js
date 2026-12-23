@@ -107,6 +107,10 @@ export async function deriveKey(pass, salt) {
     base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 }
 
+// Llave que entrega el teléfono tras reconocer la cara o la huella.
+export const keyFromBytes = (bytes) => crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['encrypt', 'decrypt']);
+export { b64, unb64 };
+
 export async function seal(key, salt, data) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(data)));
@@ -197,6 +201,40 @@ export function candidates(choice, connected, family = null, photo = false) {
   const ids = Object.keys(PROVIDERS).filter((id) => connected[id]);
   const usable = ids.length === 1 ? ids : ids.filter((id) => connected[id].auto);
   return usable.filter((id) => !isPaused(connected[id])).flatMap((provider) => connected[provider].models.filter((m) => fits(provider, m)).slice(0, PER_SERVICE).map((model) => ({ provider, model })));
+}
+
+// ---------- Voz ----------
+
+// Decide, según el volumen, cuándo alguien empezó y terminó de hablar.
+export function makeEar({ quiet = 1300, giveUp = 12_000, longest = 60_000 } = {}) {
+  let start = null;
+  let noise = 0.01;
+  let loudSince = null;
+  let lastLoud = null;
+  let spoke = false;
+  return (level, now) => {
+    start ??= now;
+    const loud = level > Math.max(0.015, noise * 2.5);
+    if (loud) {
+      loudSince ??= now;
+      lastLoud = now;
+      if (now - loudSince >= 200) spoke = true; // Un golpe corto no cuenta como voz.
+    } else {
+      loudSince = null;
+      if (!spoke) noise = noise * 0.9 + level * 0.1;
+    }
+    if (spoke && (now - lastLoud >= quiet || now - start >= longest)) return 'done';
+    if (!spoke && now - start >= giveUp) return 'silence';
+    return 'listening';
+  };
+}
+
+// Deja solo lo que se puede leer en voz alta, en trozos cortos: algunos celulares cortan los textos largos.
+export function toSpeech(text) {
+  const plain = text.replace(/```[\s\S]*?(```|$)/g, ' ').replace(/[*#`_>|]/g, '')
+    .replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}]/gu, '').replace(/^\s*[-•]\s+/gm, '').trim();
+  return (plain.match(/[^.!?…\n]+[.!?…]*/g) ?? []).map((s) => s.trim()).filter((s) => /[\p{L}\d]/u.test(s))
+    .flatMap((s) => s.match(/.{1,200}(?:\s|$)|.{1,200}/g)).map((s) => s.trim());
 }
 
 // ---------- Rotación ----------
