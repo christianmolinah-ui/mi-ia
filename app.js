@@ -1,6 +1,6 @@
 import {
   PROVIDERS, buildRequest, candidates, deriveKey, explainError, findSensitive, hashCode, isPaused, mask, newSalt,
-  pickModels, readStream, seal, unmask, unseal,
+  joinMessages, pickModels, readStream, seal, teams, unmask, unseal,
 } from './core.js';
 import {
   AGES, CHECK_POLICY, HELP_TEXT, LOOKS, NO_TEXT, ROLES, STARTERS, VIBES, buddyPrompt, classifierVerdict, drawBuddy,
@@ -116,8 +116,10 @@ setInterval(checkIdle, 15_000);
 
 // ---------- Conversaciones ----------
 
-// Perfil infantil activo; sin modo familia no hay ninguno.
-const kid = () => data?.family?.profiles.find((p) => p.id === data.family.active);
+// Perfil infantil activo; sin modo familia no hay ninguno. `adultNow` no se guarda:
+// al bloquear o reabrir la app siempre se vuelve al modo niñas.
+let adultNow = false;
+const kid = () => (adultNow ? undefined : data?.family?.profiles.find((p) => p.id === data.family.active));
 const myChats = () => data.chats.filter((c) => c.profile === kid()?.id);
 const current = () => myChats().find((c) => c.id === data.current);
 
@@ -171,6 +173,16 @@ function bubble(message, map) {
   if (kid() && message.role === 'assistant') node.append(drawBuddy(kid().buddy));
   node.append(body);
   if (message.help) node.append(...helpButtons());
+  if (message.parts) {
+    const more = el('details');
+    more.append(el('summary', '', 'Ver qué dijo cada IA'));
+    for (const part of message.parts) {
+      const text = el('div', 'part');
+      renderText(text, unmask(part.content, map));
+      more.append(el('h3', '', part.by), text);
+    }
+    node.append(more);
+  }
   if (message.by) {
     const foot = el('footer', '', message.by);
     const copy = el('button', 'link', 'Copiar');
@@ -193,7 +205,7 @@ function bubble(message, map) {
 
 function render() {
   const select = $('model');
-  select.replaceChildren(new Option('Automático', 'auto'));
+  select.replaceChildren(new Option('Automático', 'auto'), new Option('Varias a la vez', 'team'));
   for (const [id, p] of Object.entries(PROVIDERS)) {
     if (!data.providers[id] || isPaused(data.providers[id])) continue;
     const group = el('optgroup');
@@ -283,6 +295,7 @@ function request(provider, path, options = {}, secret = data.providers[provider]
 
 async function answer(chat) {
   if (chat.profile) return kidAnswer(chat);
+  if (data.choice === 'team') return teamAnswer(chat);
   const box = $('messages');
   const options = candidates(data.choice, data.providers);
   if (!options.length) {
@@ -340,16 +353,97 @@ async function answer(chat) {
   if (reply.content) chat.messages.push(reply);
   await save();
   render();
-  if (error) {
-    const p = el('p', 'error', `${error} `);
-    if (!reply.content) {
-      const retry = el('button', 'link', 'Reintentar');
-      retry.addEventListener('click', () => { if (!abort) { p.remove(); answer(chat); } });
-      p.append(retry);
-    }
-    box.append(p);
-    box.scrollTop = box.scrollHeight;
+  if (error) showError(chat, error, !reply.content);
+}
+
+function showError(chat, error, canRetry) {
+  const box = $('messages');
+  const p = el('p', 'error', `${error} `);
+  if (canRetry) {
+    const retry = el('button', 'link', 'Reintentar');
+    retry.addEventListener('click', () => { if (!abort) { p.remove(); answer(chat); } });
+    p.append(retry);
   }
+  box.append(p);
+  box.scrollTop = box.scrollHeight;
+}
+
+// Prueba los modelos de un equipo hasta que uno conteste.
+async function askTeam(team, messages) {
+  let error;
+  for (const { provider, model } of team) {
+    const by = `${PROVIDERS[provider].name}, ${model}`;
+    try {
+      const res = await request(provider, '/chat/completions', {
+        method: 'POST', signal: AbortSignal.any([abort.signal, AbortSignal.timeout(60_000)]),
+        body: JSON.stringify(buildRequest(provider, model, messages, data.collect)),
+      });
+      if (res.status === 402) data.providers[provider].paused = Date.now();
+      if (!res.ok) throw new Error(explainError(res.status));
+      let content = '';
+      for await (const piece of readStream(res.body)) content += piece;
+      if (!content.trim()) throw new Error('no devolvió texto.');
+      return { by, content, team: [{ provider, model }] };
+    } catch (e) {
+      if (abort.signal.aborted) throw e;
+      const why = e.name === 'TimeoutError' ? 'tardó demasiado.' : e instanceof TypeError ? 'sin conexión.' : e.message;
+      error = new Error(`${by}: ${why}`);
+      if (isPaused(data.providers[provider])) break;
+    }
+  }
+  throw error;
+}
+
+async function teamAnswer(chat) {
+  const box = $('messages');
+  const groups = teams(data.providers);
+  if (!groups.length) {
+    showError(chat, 'Ninguna IA gratuita está lista. En Ajustes, conecte una y marque "Usar en Automático y en Varias a la vez".', false);
+    return;
+  }
+  const history = [
+    { role: 'system', content: AGENTS[chat.agent][1] + BASE_PROMPT },
+    ...chat.messages.slice(-20).map(({ role, content }) => ({ role, content })),
+  ];
+  const node = el('article', 'assistant');
+  const body = el('div', 'body', `Preguntando a ${groups.length} IA…`);
+  node.append(body);
+  box.append(node);
+  box.scrollTop = box.scrollHeight;
+
+  abort = new AbortController();
+  $('send').textContent = 'Detener';
+  let reply = null;
+  let errors = [];
+  try {
+    let done = 0;
+    const results = await Promise.allSettled(groups.map((g) => askTeam(g, history).finally(() => {
+      body.textContent = `Terminaron ${++done} de ${groups.length} IA…`;
+    })));
+    const parts = results.filter((r) => r.status === 'fulfilled').map((r) => r.value);
+    errors = results.filter((r) => r.status === 'rejected').map((r) => r.reason.message);
+    if (abort.signal.aborted) errors = ['Respuesta detenida.'];
+    if (parts.length === 1) reply = { role: 'assistant', content: parts[0].content, by: parts[0].by };
+    if (parts.length > 1) {
+      reply = { role: 'assistant', content: parts[0].content, by: parts[0].by, parts: parts.map(({ by, content }) => ({ by, content })) };
+      if (!abort.signal.aborted) {
+        body.textContent = 'Uniendo las respuestas…';
+        try {
+          const joined = await askTeam(parts.flatMap((p) => p.team), joinMessages(history.at(-1).content, parts));
+          reply.content = joined.content;
+          reply.by = `Respuesta unida de ${parts.length} IA`;
+        } catch { errors = ['No se pudieron unir las respuestas. Abajo está lo que dijo cada IA.']; }
+      }
+    }
+  } finally {
+    abort = null;
+    lastUse = Date.now();
+    $('send').textContent = 'Enviar';
+  }
+  if (reply) chat.messages.push(reply);
+  await save();
+  render();
+  if (errors.length) showError(chat, errors.join(' '), !reply);
 }
 
 function dispatch(text, findings) {
@@ -716,11 +810,21 @@ function renderFamily() {
   });
   const keep = el('button', 'primary', 'Guardar protección');
   keep.addEventListener('click', () => { Object.assign(fam, readShared()); done(); });
+  const swap = el('button', 'primary', adultNow ? 'Volver al modo niñas' : 'Usar la app como persona adulta');
+  swap.addEventListener('click', () => {
+    adultNow = !adultNow;
+    data.current = null;
+    save(); render(); $('settings').close();
+  });
+  box.children[0].after(swap, el('p', '', adultNow
+    ? 'Está en su espacio de adulto, sin los filtros infantiles. Al bloquear o reabrir la app se vuelve al modo niñas.'
+    : 'Abre su espacio, con todas las IA conectadas. Las niñas no ven sus chats.'));
   const leave = el('button', '', 'Salir del modo familia');
   leave.addEventListener('click', () => {
     if (!confirm('Se quitará el modo familia y se borrarán los perfiles y chats de las niñas. No se puede deshacer.')) return;
     data.chats = data.chats.filter((c) => !c.profile);
     data.family = null;
+    adultNow = false;
     done();
   });
   box.append(nickWrap, ages, error, add, wordsWrap, nameWrap, phoneWrap, keep, leave);
@@ -759,7 +863,7 @@ function providerCard(id) {
     auto.type = 'checkbox';
     auto.checked = saved.auto;
     auto.addEventListener('change', () => { saved.auto = auto.checked; save(); });
-    label.append(auto, el('span', '', 'Usar en modo Automático'));
+    label.append(auto, el('span', '', 'Usar en Automático y en Varias a la vez'));
     const off = el('button', '', 'Desconectar');
     off.addEventListener('click', () => { delete data.providers[id]; save(); render(); renderProviders(); renderFamily(); });
     card.append(label);
