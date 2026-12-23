@@ -1,11 +1,15 @@
 import {
-  PROVIDERS, buildRequest, candidates, deriveKey, explainError, findSensitive, mask, newSalt,
+  PROVIDERS, buildRequest, candidates, deriveKey, explainError, findSensitive, hashCode, mask, newSalt,
   pickModels, readStream, seal, unmask, unseal,
 } from './core.js';
+import {
+  AGES, HELP_TEXT, LOOKS, NO_TEXT, ROLES, STARTERS, VIBES, buddyPrompt, drawBuddy, isUrgent, newBuddy, verdict,
+} from './buddy.js';
 
 const $ = (id) => document.getElementById(id);
 const STORE = 'mi-ia';
 const LOCK_AFTER = 5 * 60_000;
+const LOCK_AFTER_FAMILY = 30 * 60_000;
 const MIN_PASS = 8;
 
 const AGENTS = {
@@ -96,12 +100,13 @@ $('lock-form').addEventListener('submit', async (e) => {
   $('chat').hidden = false;
   render();
   if (!Object.keys(data.providers).length) openSettings();
+  else if (kid() && !kid().buddy.name) openBuddy();
   refreshModels();
 });
 $('lock-wipe').addEventListener('click', wipe);
 
 let lastUse = Date.now();
-const checkIdle = () => { if (key && !abort && Date.now() - lastUse > LOCK_AFTER) lock(); };
+const checkIdle = () => { if (key && !abort && Date.now() - lastUse > (kid() ? LOCK_AFTER_FAMILY : LOCK_AFTER)) lock(); };
 for (const ev of ['pointerdown', 'keydown']) {
   addEventListener(ev, () => { checkIdle(); lastUse = Date.now(); }, true);
 }
@@ -110,17 +115,21 @@ setInterval(checkIdle, 15_000);
 
 // ---------- Conversaciones ----------
 
-const current = () => data.chats.find((c) => c.id === data.current);
+// Perfil infantil activo; sin modo familia no hay ninguno.
+const kid = () => data?.family?.profiles.find((p) => p.id === data.family.active);
+const myChats = () => data.chats.filter((c) => c.profile === kid()?.id);
+const current = () => myChats().find((c) => c.id === data.current);
 
 function newChat(agent = 'general') {
-  const chat = { id: crypto.randomUUID(), agent, map: {}, messages: [] };
+  const child = kid();
+  const chat = { id: crypto.randomUUID(), agent, map: child ? { '[NOMBRE_1]': child.nick } : {}, messages: [], profile: child?.id };
   data.chats.unshift(chat);
   data.current = chat.id;
   return chat;
 }
 
 const chatTitle = (c) =>
-  c.messages.length ? unmask(c.messages[0].content, c.map).slice(0, 60) : `${AGENTS[c.agent][0]}: chat vacío`;
+  c.messages.length ? unmask(c.messages[0].content, c.map).slice(0, 60) : c.profile ? 'Chat nuevo' : `${AGENTS[c.agent][0]}: chat vacío`;
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -158,7 +167,9 @@ function bubble(message, map) {
   const body = el('div', 'body');
   if (message.role === 'user') body.textContent = unmask(message.content, map);
   else renderText(body, unmask(message.content, map));
+  if (kid() && message.role === 'assistant') node.append(drawBuddy(kid().buddy));
   node.append(body);
+  if (message.help) node.append(...helpButtons());
   if (message.by) {
     const foot = el('footer', '', message.by);
     const copy = el('button', 'link', 'Copiar');
@@ -170,10 +181,11 @@ function bubble(message, map) {
       } catch { copy.textContent = 'No se pudo copiar'; }
     });
     foot.append(copy);
+    if (kid() && localVoice()) foot.append(speakButton(unmask(message.content, map)));
     node.append(foot);
   }
   if (message.role === 'user' && /\[[A-Z_]+_\d+\]/.test(message.content)) {
-    node.append(el('footer', '', 'Datos privados ocultos a la IA'));
+    node.append(el('footer', '', kid() ? 'Guardé tus datos privados en secreto' : 'Datos privados ocultos a la IA'));
   }
   return node;
 }
@@ -191,10 +203,20 @@ function render() {
   select.value = data.choice;
   if (select.selectedIndex < 0) select.value = data.choice = 'auto';
 
+  const child = kid();
+  document.body.dataset.color = child?.buddy.color ?? '';
+  document.body.classList.toggle('kid', Boolean(child));
+  select.hidden = Boolean(child);
+  $('open-buddy').hidden = !child;
+  if (child) $('open-buddy').replaceChildren(drawBuddy(child.buddy), el('span', '', child.buddy.name || 'Crea tu compañía'));
+  $('input').placeholder = child ? 'Escríbeme aquí' : 'Escriba su pregunta';
+
   const box = $('messages');
   box.replaceChildren();
   const chat = current();
-  if (!chat?.messages.length) {
+  if (child && !chat?.messages.length) {
+    box.append(kidWelcome(child));
+  } else if (!chat?.messages.length) {
     const empty = el('div', 'empty');
     empty.append(el('h1', '', '¿En qué le ayudo?'),
       el('p', '', 'Si escribe correos, teléfonos, tarjetas o contraseñas, la app le avisará antes de enviarlos.'));
@@ -206,7 +228,20 @@ function render() {
 }
 
 function renderChats() {
-  $('chat-list').replaceChildren(...data.chats.map((c) => {
+  const child = kid();
+  $('agent').hidden = $('agent-label').hidden = Boolean(child);
+  $('new-chat').textContent = child ? 'Chat nuevo' : 'Crear';
+  $('who').hidden = !child || data.family.profiles.length < 2;
+  if (child) {
+    $('who').replaceChildren(el('p', '', '¿Quién eres?'), picker(
+      Object.fromEntries(data.family.profiles.map((p) => [p.id, p.nick])), child.id, (id) => {
+        if (abort) return;
+        data.family.active = id; data.current = null;
+        save(); render(); $('chats').close();
+        if (!kid().buddy.name) openBuddy();
+      }));
+  }
+  $('chat-list').replaceChildren(...myChats().map((c) => {
     const li = el('li');
     const open = el('button', 'link', chatTitle(c));
     open.addEventListener('click', () => {
@@ -215,8 +250,8 @@ function renderChats() {
     });
     const del = el('button', 'icon', '✕');
     del.setAttribute('aria-label', `Borrar: ${chatTitle(c)}`);
-    del.addEventListener('click', () => {
-      if (abort || !confirm('¿Borrar esta conversación? No se puede deshacer.')) return;
+    del.addEventListener('click', async () => {
+      if (abort || !(await askAdult()) || !confirm('¿Borrar esta conversación? No se puede deshacer.')) return;
       data.chats = data.chats.filter((x) => x !== c);
       save(); render(); renderChats();
     });
@@ -246,6 +281,7 @@ function request(provider, path, options = {}, secret = data.providers[provider]
 }
 
 async function answer(chat) {
+  if (chat.profile) return kidAnswer(chat);
   const box = $('messages');
   const options = candidates(data.choice, data.providers);
   if (!options.length) {
@@ -330,6 +366,7 @@ $('composer').addEventListener('submit', (e) => {
   if (abort) { abort.abort(); return; }
   const text = $('input').value.trim();
   if (!text) return;
+  if (kid()) { kidSend(text); return; }
   if (!Object.keys(data.providers).length) { openSettings(); return; }
   const findings = findSensitive(text);
   if (!findings.length) { dispatch(text, []); return; }
@@ -361,6 +398,282 @@ function resize() {
   t.style.height = `${Math.min(t.scrollHeight + 2, 160)}px`; // +2 por el borde
 }
 $('input').addEventListener('input', resize);
+
+// ---------- Modo familia ----------
+
+const localVoice = () => globalThis.speechSynthesis?.getVoices().find((v) => v.localService && v.lang.startsWith('es'));
+
+function speakButton(text) {
+  const b = el('button', 'link', 'Escuchar');
+  b.type = 'button';
+  b.addEventListener('click', () => {
+    if (speechSynthesis.speaking) { speechSynthesis.cancel(); return; }
+    const u = new SpeechSynthesisUtterance(text.replace(/[*#`]/g, ''));
+    u.voice = localVoice(); // Voz del propio teléfono: el texto no sale a internet.
+    u.lang = u.voice.lang;
+    speechSynthesis.speak(u);
+  });
+  return b;
+}
+
+function helpButtons() {
+  const { name, phone } = data.family?.trusted ?? {};
+  if (!phone) return [];
+  const a = el('a', 'call', `Llamar a ${name || 'mi persona de confianza'}`);
+  a.href = `tel:${phone.replace(/[^\d+]/g, '')}`;
+  return [a];
+}
+
+function kidWelcome(child) {
+  const box = el('div', 'empty');
+  const starters = el('div', 'starters');
+  for (const text of STARTERS) {
+    const b = el('button', '', text);
+    b.addEventListener('click', () => { if (!abort) kidSend(text); });
+    starters.append(b);
+  }
+  box.append(drawBuddy(child.buddy), el('h1', '', `¡Hola, ${child.nick}!`),
+    el('p', '', 'Soy una inteligencia artificial, no una persona, y a veces me equivoco. Las personas adultas de tu casa pueden leer estos chats.'), starters);
+  return box;
+}
+
+const privateWords = (child) => [
+  ...data.family.words.map((value) => ({ type: 'PRIVADO', value })), { type: 'NOMBRE', value: child.nick }];
+
+function kidSend(text) {
+  const child = kid();
+  const chat = current() ?? newChat();
+  const urgent = isUrgent(text);
+  // Aquí los datos privados se ocultan siempre, sin preguntar.
+  chat.messages.push({ role: 'user', content: mask(text, findSensitive(text, privateWords(child)), chat.map), local: urgent });
+  if (urgent) chat.messages.push({ role: 'assistant', content: HELP_TEXT, help: true, local: true });
+  $('input').value = '';
+  resize();
+  save();
+  render();
+  if (!urgent) answer(chat);
+}
+
+async function kidPost(provider, path, body) {
+  const send = () => request(provider, path, { method: 'POST', signal: abort.signal, body: JSON.stringify(body) });
+  let res = await send();
+  if (res.status === 429) { // El plan gratuito limita las peticiones por segundo.
+    await new Promise((r) => setTimeout(r, 1500));
+    res = await send();
+  }
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+async function kidAnswer(chat) {
+  const child = kid();
+  const box = $('messages');
+  const options = candidates('auto', data.providers, true);
+  if (!options.length) {
+    box.append(el('p', 'error', 'Todavía no puedo responder. Pide a una persona adulta que conecte Mistral en Ajustes.'));
+    return;
+  }
+  const clean = (t) => mask(t, findSensitive(t, privateWords(child)), chat.map);
+  const visible = chat.messages.filter((m) => !m.local);
+  const history = [
+    { role: 'system', content: buddyPrompt(child, clean) },
+    ...visible.slice(-20).map(({ role, content }) => ({ role, content })),
+  ];
+  const question = visible.at(-1);
+  const node = el('article', 'assistant thinking');
+  node.append(drawBuddy(child.buddy), el('div', 'body', 'Estoy pensando…'));
+  box.append(node);
+  box.scrollTop = box.scrollHeight;
+
+  abort = new AbortController();
+  $('send').textContent = 'Parar';
+  let reply = null;
+  let stopped = false;
+  for (const { provider, model } of options) {
+    try {
+      const json = await kidPost(provider, '/chat/completions', { model, messages: history, safe_prompt: true, max_tokens: 900 });
+      const content = json.choices?.[0]?.message?.content;
+      if (typeof content !== 'string' || !content.trim()) continue;
+      // Se revisan la pregunta y la respuesta antes de mostrar nada.
+      const check = verdict(await kidPost(provider, '/moderations', { model: 'mistral-moderation-latest', input: [question.content, content] }), 2);
+      if (check === 'ok') reply = { role: 'assistant', content, by: 'Respuesta revisada' };
+      else {
+        question.local = true; // No vuelve a enviarse como contexto.
+        reply = check === 'help'
+          ? { role: 'assistant', content: HELP_TEXT, help: true, local: true }
+          : { role: 'assistant', content: NO_TEXT, local: true };
+      }
+      break;
+    } catch {
+      if (abort.signal.aborted) { stopped = true; break; }
+    }
+  }
+  abort = null;
+  lastUse = Date.now();
+  $('send').textContent = 'Enviar';
+  if (reply) chat.messages.push(reply);
+  await save();
+  render();
+  if (!reply) {
+    const p = el('p', 'error', stopped ? 'Listo, paré. ' : 'No pude responder ahora. Revisa el internet o espera un poquito. ');
+    const retry = el('button', 'link', 'Intentar otra vez');
+    retry.addEventListener('click', () => { if (!abort) { p.remove(); answer(chat); } });
+    p.append(retry);
+    box.append(p);
+    box.scrollTop = box.scrollHeight;
+  }
+}
+
+function picker(options, value, onPick) {
+  const row = el('div', 'picks');
+  for (const [id, label] of Object.entries(options)) {
+    const b = el('button', '', Array.isArray(label) ? label[0] : label);
+    b.type = 'button';
+    b.setAttribute('aria-pressed', String(id === value));
+    b.addEventListener('click', () => {
+      for (const other of row.children) other.setAttribute('aria-pressed', String(other === b));
+      onPick(id);
+    });
+    row.append(b);
+  }
+  return row;
+}
+
+function openBuddy() {
+  const child = kid();
+  if (!child || abort) return;
+  const draft = { ...child.buddy };
+  const preview = () => $('buddy-preview').replaceChildren(drawBuddy(draft));
+  const groups = [
+    ['Personaje', 'animal', LOOKS.animal], ['Color', 'color', LOOKS.color], ['Accesorio', 'extra', LOOKS.extra],
+    ['¿Qué quieres que sea?', 'role', ROLES], ['¿Cómo es su forma de ser?', 'vibe', VIBES],
+  ];
+  $('buddy-picks').replaceChildren(...groups.flatMap(([title, field, options]) => [
+    el('h3', '', title), picker(options, draft[field], (id) => { draft[field] = id; preview(); })]));
+  $('buddy-name').value = draft.name;
+  $('buddy-likes').value = draft.likes;
+  preview();
+  $('buddy-save').onclick = () => {
+    draft.name = $('buddy-name').value.trim() || 'Pana';
+    draft.likes = $('buddy-likes').value.trim();
+    child.buddy = draft;
+    save(); render(); $('buddy').close();
+  };
+  $('buddy').showModal();
+}
+$('open-buddy').addEventListener('click', openBuddy);
+
+// Pide el código de adulto. Sin modo familia no hace falta.
+function askAdult() {
+  if (!data.family) return Promise.resolve(true);
+  $('adult-code').value = '';
+  $('adult-error').textContent = '';
+  $('adult').showModal();
+  return new Promise((resolve) => {
+    let ok = false;
+    let tries = 0;
+    $('adult-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const go = $('adult-form').querySelector('.primary');
+      go.disabled = true;
+      ok = (await hashCode($('adult-code').value, data.family.salt)) === data.family.code;
+      if (!ok) await new Promise((r) => setTimeout(r, Math.min(1000 * 2 ** tries++, 30_000)));
+      go.disabled = false;
+      if (ok) $('adult').close();
+      else $('adult-error').textContent = 'Código incorrecto.';
+    };
+    $('adult').addEventListener('close', () => resolve(ok), { once: true });
+  });
+}
+
+function field(label, attrs = {}) {
+  const wrap = el('label', '', label);
+  const input = el('input');
+  Object.assign(input, { autocomplete: 'off' }, attrs);
+  wrap.append(input);
+  return [wrap, input];
+}
+
+function renderFamily() {
+  const box = $('family');
+  const fam = data.family;
+  const error = el('p', 'error');
+  error.setAttribute('role', 'alert');
+  box.replaceChildren(el('h3', '', fam ? 'Modo familia: activado' : 'Modo familia'));
+  if (!fam) {
+    box.append(el('p', '', 'Convierte la app en una compañía que cada niña personaliza. Usa solo Mistral, revisa cada respuesta y protege estos ajustes con un código.'));
+    if (!data.providers.mistral) { box.append(el('p', 'warn', 'Primero conecte Mistral, arriba.')); return; }
+  }
+
+  const [codeWrap, code] = field('Cree un código de adulto (6 o más caracteres, distinto de la contraseña)', { type: 'password' });
+  const [nickWrap, nick] = field('Apodo de la niña (la IA no lo recibe)', { maxLength: 20 });
+  let age = 'media';
+  const ages = picker(AGES, age, (id) => { age = id; });
+  const [wordsWrap, words] = field('Palabras que siempre se ocultan, separadas por comas (apellidos, colegio, barrio)', { value: fam?.words.join(', ') ?? '' });
+  const [nameWrap, name] = field('Persona adulta de confianza', { value: fam?.trusted.name ?? '', maxLength: 30 });
+  const [phoneWrap, phone] = field('Su teléfono (se queda en este celular)', { type: 'tel', value: fam?.trusted.phone ?? '' });
+  const readShared = () => ({
+    words: words.value.split(',').map((w) => w.trim()).filter((w) => w.length > 1),
+    trusted: { name: name.value.trim(), phone: phone.value.trim() },
+  });
+  const profile = () => ({ id: crypto.randomUUID(), nick: nick.value.trim(), age, buddy: newBuddy() });
+  const done = () => { save(); render(); renderFamily(); };
+
+  if (!fam) {
+    const consent = el('label', 'check');
+    const yes = el('input');
+    yes.type = 'checkbox';
+    consent.append(yes, el('span', '', 'Soy su madre, padre o tutor legal, autorizo este uso y voy a acompañarlas. Entiendo que ningún filtro es perfecto.'));
+    const go = el('button', 'primary', 'Activar modo familia');
+    go.addEventListener('click', async () => {
+      if (code.value.length < 6) { error.textContent = 'El código debe tener 6 caracteres o más.'; return; }
+      if (!nick.value.trim()) { error.textContent = 'Escriba un apodo.'; return; }
+      if (!yes.checked) { error.textContent = 'Falta su autorización.'; return; }
+      go.disabled = true;
+      const first = profile();
+      const codeSalt = newSalt();
+      data.family = { code: await hashCode(code.value, codeSalt), salt: codeSalt, ...readShared(), profiles: [first], active: first.id };
+      done();
+      $('settings').close();
+      openBuddy();
+    });
+    box.append(codeWrap, nickWrap, ages, wordsWrap, nameWrap, phoneWrap, consent, error, go);
+    return;
+  }
+
+  for (const p of fam.profiles) {
+    const row = el('div', 'row between');
+    row.append(el('span', '', `${p.nick}, ${AGES[p.age][0]}`));
+    if (fam.profiles.length > 1) {
+      const del = el('button', 'danger', 'Quitar');
+      del.addEventListener('click', () => {
+        if (!confirm(`Se borrarán el perfil y los chats de ${p.nick}. No se puede deshacer.`)) return;
+        fam.profiles = fam.profiles.filter((x) => x !== p);
+        data.chats = data.chats.filter((c) => c.profile !== p.id);
+        if (fam.active === p.id) fam.active = fam.profiles[0].id;
+        done();
+      });
+      row.append(del);
+    }
+    box.append(row);
+  }
+  const add = el('button', '', 'Agregar otra niña');
+  add.addEventListener('click', () => {
+    if (!nick.value.trim()) { error.textContent = 'Escriba un apodo.'; return; }
+    fam.profiles.push(profile());
+    done();
+  });
+  const keep = el('button', 'primary', 'Guardar protección');
+  keep.addEventListener('click', () => { Object.assign(fam, readShared()); done(); });
+  const leave = el('button', '', 'Salir del modo familia');
+  leave.addEventListener('click', () => {
+    if (!confirm('Se quitará el modo familia y se borrarán los perfiles y chats de las niñas. No se puede deshacer.')) return;
+    data.chats = data.chats.filter((c) => !c.profile);
+    data.family = null;
+    done();
+  });
+  box.append(nickWrap, ages, error, add, wordsWrap, nameWrap, phoneWrap, keep, leave);
+}
 
 // ---------- Ajustes ----------
 
@@ -397,7 +710,7 @@ function providerCard(id) {
     auto.addEventListener('change', () => { saved.auto = auto.checked; save(); });
     label.append(auto, el('span', '', 'Usar en modo Automático'));
     const off = el('button', '', 'Desconectar');
-    off.addEventListener('click', () => { delete data.providers[id]; save(); render(); renderProviders(); });
+    off.addEventListener('click', () => { delete data.providers[id]; save(); render(); renderProviders(); renderFamily(); });
     card.append(label, off);
     return card;
   }
@@ -426,6 +739,7 @@ function providerCard(id) {
       await save();
       render();
       renderProviders();
+      renderFamily();
     } catch (e) {
       error.textContent = e instanceof TypeError ? 'No se pudo conectar. Revise la clave y su internet.' : e.message;
       go.disabled = false;
@@ -438,8 +752,10 @@ function providerCard(id) {
 
 const renderProviders = () => $('providers').replaceChildren(...Object.keys(PROVIDERS).map(providerCard));
 
-function openSettings() {
+async function openSettings() {
+  if (abort || !(await askAdult())) return;
   renderProviders();
+  renderFamily();
   $('collect').checked = data.collect;
   $('settings').showModal();
 }

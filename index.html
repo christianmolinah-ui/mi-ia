@@ -2,8 +2,8 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<!-- Candado: la app solo puede ejecutar su propio código y conectarse a estas tres direcciones. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'self' https://api.groq.com https://openrouter.ai https://generativelanguage.googleapis.com; base-uri 'none'; form-action 'none'">
+<!-- Candado: la app solo puede ejecutar su propio código y conectarse a estas cuatro direcciones. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'self' https://api.groq.com https://openrouter.ai https://generativelanguage.googleapis.com https://api.mistral.ai; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#f6f5f1" media="(prefers-color-scheme: light)">
@@ -39,6 +39,7 @@
   <header>
     <button id="open-chats" class="icon" aria-label="Conversaciones">☰</button>
     <select id="model" aria-label="IA que responde"></select>
+    <button id="open-buddy" hidden></button>
     <button id="open-settings" class="icon" aria-label="Ajustes">⚙</button>
   </header>
   <div id="messages" aria-live="polite"></div>
@@ -50,7 +51,8 @@
 
 <dialog id="chats">
   <h2>Conversaciones</h2>
-  <label for="agent">Nuevo chat con</label>
+  <div id="who" hidden></div>
+  <label for="agent" id="agent-label">Nuevo chat con</label>
   <div class="row">
     <select id="agent"></select>
     <button class="primary" id="new-chat">Crear</button>
@@ -63,6 +65,7 @@
   <h2>Ajustes</h2>
   <p>Conecte al menos una IA. Cada clave se crea gratis en su página oficial y se guarda cifrada en este teléfono. No registre tarjeta de pago y no tendrá cobros.</p>
   <div id="providers"></div>
+  <section id="family" class="card"></section>
   <label class="check"><input type="checkbox" id="collect"> <span>En OpenRouter, permitir IA que guardan o usan mis mensajes. Habrá más modelos, con menos privacidad.</span></label>
   <div class="stack">
     <button id="lock-now">Bloquear ahora</button>
@@ -79,6 +82,30 @@
     <button class="primary" id="guard-send"></button>
     <button class="close">Volver a editar</button>
   </div>
+</dialog>
+
+<dialog id="buddy">
+  <h2>Crea tu compañía</h2>
+  <div id="buddy-preview"></div>
+  <label for="buddy-name">¿Cómo se llama?</label>
+  <input id="buddy-name" maxlength="20" autocomplete="off" placeholder="Inventa un nombre">
+  <div id="buddy-picks"></div>
+  <label for="buddy-likes">¿Qué te gusta?</label>
+  <input id="buddy-likes" maxlength="100" autocomplete="off" placeholder="Dibujar, los gatos, el fútbol">
+  <div class="stack"><button class="primary" id="buddy-save">Guardar</button></div>
+</dialog>
+
+<dialog id="adult">
+  <form id="adult-form">
+    <h2>Solo para personas adultas</h2>
+    <label for="adult-code">Código de adulto</label>
+    <input id="adult-code" type="password" autocomplete="off" required>
+    <p id="adult-error" class="error" role="alert"></p>
+    <div class="stack">
+      <button class="primary">Continuar</button>
+      <button type="button" class="close">Cancelar</button>
+    </div>
+  </form>
 </dialog>
 
 </body>
